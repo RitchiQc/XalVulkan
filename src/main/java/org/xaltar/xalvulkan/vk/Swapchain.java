@@ -297,6 +297,38 @@ public final class Swapchain implements AutoCloseable {
         }
     }
 
+    public long handle() {
+        return handle;
+    }
+
+    public int width() {
+        return width;
+    }
+
+    public int height() {
+        return height;
+    }
+
+    public int format() {
+        return format;
+    }
+
+    public long[] images() {
+        return images.clone();
+    }
+
+    public long imageAvailable() {
+        return imageAvailable;
+    }
+
+    public long renderFinished() {
+        return renderFinished;
+    }
+
+    public long fence() {
+        return fence;
+    }
+
     public String describe() {
         return width + "x" + height + ", " + images.length + " images, format " + format
                 + ", mode de présentation " + presentMode;

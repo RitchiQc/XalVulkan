@@ -7,20 +7,23 @@ Il s'appuie sur la bibliothèque maison [XalLib](https://github.com/RitchiQc/Xal
 
 Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2–26.3, par défaut en 26.4). XalVulkan couvre les versions antérieures (1.21.11 et 26.1.x), qui n'ont qu'OpenGL.
 
-## État actuel — V2 (swapchain)
+## État actuel — V3 (premier rendu Vulkan)
 
 - Socle multi-version : 2 cibles Stonecutter (`1.21.11`, `26.1`), un jar par cible.
 - `fabric.mod.json` minimal : `fabricloader`, `minecraft`, `java` uniquement.
 - **V0 — sonde** (`VulkanProbe`) : instance LWJGL (`VK.create()`), énumération des adaptateurs, de leur version d'API et de leurs extensions (instance + device), journalisation du rapport puis destruction. **Aucun effet sur le rendu** : le jeu reste en OpenGL.
 - **V1 — contexte** (`VulkanContext`) : instance avec `VK_KHR_surface` + extension de surface de la plateforme (`VK_KHR_win32_surface`, `VK_KHR_xcb_surface` ou `VK_EXT_metal_surface`), sélection de l'adaptateur (`AdapterChoice` : GPU dédié > intégré > virtuel > CPU, puis version Vulkan), device logique avec `VK_KHR_swapchain`, file graphique, command pool et command buffer primaire. Le contexte reste ouvert pour la swapchain.
-- **V2 — swapchain** (`VkSurface`, `Swapchain`, mixin `MinecraftMixin`) : au premier tick, le handle de la fenêtre GLFW (`Window.handle()`) est transmis ; sous Windows le HWND est obtenu par `glfwGetWin32Window` puis `vkCreateWin32SurfaceKHR`. La swapchain choisit son format (`B8G8R8A8_UNORM` en priorité), son mode de présentation (`MAILBOX` puis `FIFO`) et sa taille (`SwapchainChoice`, logique pure testée), crée images, sémaphores et fence. `clearAndPresent()` acquiert une image, l'efface en violet Xaltar (`#8b5cf6`) puis la présente — validation de bout en bout. Le rendu du jeu reste assuré par OpenGL.
+- **V2 — swapchain** (`VkSurface`, `Swapchain`, mixin `MinecraftMixin`) : au premier tick, le handle de la fenêtre GLFW (`Window.handle()`) est transmis ; sous Windows le HWND est obtenu par `glfwGetWin32Window` puis `vkCreateWin32SurfaceKHR`. La swapchain choisit son format (`B8G8R8A8_UNORM` en priorité), son mode de présentation (`MAILBOX` puis `FIFO`) et sa taille (`SwapchainChoice`, logique pure testée), crée images, sémaphores et fence. `clearAndPresent()` acquiert une image, l'efface en violet Xaltar (`#8b5cf6`) puis la présente — validation de bout en bout.
+- **V3 — premier rendu** (`ShaderCompiler`, `TriangleRenderer`) : shaders GLSL 450 compilés en SPIR-V à l'exécution via `lwjgl-shaderc` (embarqué en Jar-in-Jar), render pass sur les images de la swapchain (clear sombre, `PRESENT_SRC_KHR`), image views, framebuffers, pipeline layout, pipeline graphique (vertex input vide, `TRIANGLE_LIST`, viewport/scissor dynamiques, pas de cull, pas de blend) et `renderAndPresent()` : render pass → bind → `vkCmdDraw(3)` → submit → present. Un triangle dégradé (violet Xaltar → orange → vert) est dessiné et présenté sur la fenêtre.
+- Le rendu Minecraft reste assuré par OpenGL : le triangle est une démonstration activée à la demande (`-Dxalvulkan.frame=true` ou `XALVULKAN_FRAME=true`).
 - **`ExtensionCatalog`** : extensions suivies (`VK_KHR_surface`, `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`, `VK_EXT_hdr_metadata`, `VK_EXT_debug_utils`…), classées par rôle et par portée (instance/device).
 - **`ProbeReport`** : résultat de la sonde, formatable (`chargeur Vulkan 1.4.359`, par adaptateur `[x] / [ ]` pour chaque extension suivie).
 - Journal : `[XalVulkan] ...` via XalLib → SLF4J.
 
-> Limites V2 :
+> Limites V3 :
 > - la surface Vulkan n'est implémentée que pour **Windows** (`VK_KHR_win32_surface`) ; sous Linux/macOS la swapchain est ignorée avec un message explicite, sans impact sur le jeu ;
-> - la présentation de démonstration (image mauve `#8b5cf6`) recouvre la fenêtre du jeu, qui partage le même HWND que le contexte OpenGL : elle n'a donc lieu que si `-Dxalvulkan.demoSwapchain=true` est passé à la JVM. Par défaut, la surface et la swapchain sont créées et journalisées, mais rien n'est présenté — le jeu reste affiché normalement en OpenGL.
+> - les démonstrations qui présentent une image Vulkan (clear mauve ou triangle) recouvrent la fenêtre du jeu, qui partage le même HWND que le contexte OpenGL : elles sont donc désactivées par défaut (`-Dxalvulkan.demoSwapchain=true` / `-Dxalvulkan.frame=true`, ou `XALVULKAN_DEMO=true` / `XALVULKAN_FRAME=true`). Sans elles, la surface et la swapchain sont créées et journalisées, mais rien n'est présenté — le jeu reste affiché normalement en OpenGL ;
+> - le rendu de Minecraft n'est pas encore remplacé : brancher ce pipeline derrière Blaze3D (RenderSystem / GlStateManager) est l'étape suivante.
 
 ## Validation en jeu
 
@@ -50,6 +53,15 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
 
 (Log obtenu avec `-Dxalvulkan.demoSwapchain=true`. Sans cette propriété, la dernière ligne devient `Swapchain V2 : présentation de démonstration désactivée (-Dxalvulkan.demoSwapchain=true pour l'activer)` et la fenêtre du jeu reste affichée normalement en OpenGL.)
 
+Rendu V3 (`XALVULKAN_FRAME=true`) :
+
+```
+[XalVulkan] Rendu V3 : 1 pipeline, 2 framebuffers 854x480, format 44
+[XalVulkan] Rendu V3 : triangle rendu dans l'image 0 puis présenté
+```
+
+Un triangle dégradé (violet Xaltar → orange → vert) sur fond sombre recouvre alors la fenêtre du jeu.
+
 Notes :
 
 - Les extensions de **surface** (`VK_KHR_surface`, `VK_KHR_win32_surface`…) et `VK_EXT_debug_utils` sont des extensions **d'instance** (`vkEnumerateInstanceExtensionProperties`) ; `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`… sont des extensions **de device**.
@@ -63,7 +75,8 @@ Notes :
 | **V0** | Sonde Vulkan (fait) |
 | **V1** | Contexte Vulkan : instance, sélection du GPU, device logique, file de commandes, command pool (fait) |
 | **V2** | Swapchain sur la fenêtre du jeu : surface Win32, images, sémaphores, clear + présentation (fait) |
-| V3 | Backend de rendu derrière Blaze3D (pipeline de base, première image rendue par Vulkan) |
+| **V3** | Premier rendu Vulkan : render pass, shaders GLSL → SPIR-V, pipeline, triangle dessiné et présenté (fait) |
+| V3.1 | Brancher le rendu Vulkan derrière Blaze3D (RenderSystem / GlStateManager) à la place d'OpenGL |
 | Ensuite | Compatibilité Sodium 0.8/0.9, shim OpenGL, latence (Anti-Lag 2 / Reflex), upscaling FSR |
 
 ## Développement
@@ -85,5 +98,7 @@ Notes :
 - `src/main/java/org/xaltar/xalvulkan/vk/VulkanContext.java` : contexte V1 (instance, device, file, command pool).
 - `src/main/java/org/xaltar/xalvulkan/vk/VkSurface.java` : surface Win32 sur la fenêtre GLFW.
 - `src/main/java/org/xaltar/xalvulkan/vk/Swapchain.java` : swapchain, images, sémaphores, fence, `clearAndPresent()`.
+- `src/main/java/org/xaltar/xalvulkan/vk/ShaderCompiler.java` : compilation GLSL → SPIR-V via shaderc.
+- `src/main/java/org/xaltar/xalvulkan/vk/TriangleRenderer.java` : render pass, framebuffers, pipeline graphique, `renderAndPresent()`.
 - `src/main/java/org/xaltar/xalvulkan/vk/AdapterChoice.java`, `SwapchainChoice.java` : logique pure de sélection.
-- `src/test/java/org/xaltar/xalvulkan/` : tests JUnit 5 de la logique pure (16 tests/cible).
+- `src/test/java/org/xaltar/xalvulkan/` : tests JUnit 5 de la logique pure (17 tests/cible).

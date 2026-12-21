@@ -9,6 +9,7 @@ import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.probe.ProbeReport;
 import org.xaltar.xalvulkan.probe.VulkanProbe;
 import org.xaltar.xalvulkan.vk.Swapchain;
+import org.xaltar.xalvulkan.vk.TriangleRenderer;
 import org.xaltar.xalvulkan.vk.VkSurface;
 import org.xaltar.xalvulkan.vk.VulkanContext;
 
@@ -71,11 +72,17 @@ public final class XalVulkan implements ClientModInitializer {
             LOG.info("Swapchain V2 : " + swapchain.describe());
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
+            } else if (frameDemo()) {
+                try (TriangleRenderer renderer = TriangleRenderer.create(context, swapchain)) {
+                    LOG.info("Rendu V3 : " + renderer.describe());
+                    LOG.info("Rendu V3 : " + renderer.renderAndPresent());
+                }
             } else {
                 LOG.info("Swapchain V2 : présentation de démonstration désactivée "
-                        + "(-Dxalvulkan.demoSwapchain=true pour l'activer)");
+                        + "(-Dxalvulkan.demoSwapchain=true pour la vider, "
+                        + "-Dxalvulkan.frame=true pour le triangle V3)");
             }
-        } catch (RuntimeException error) {
+        } catch (Throwable error) {
             LOG.warn("Swapchain V2 indisponible : " + describe(error));
         }
     }
@@ -86,10 +93,23 @@ public final class XalVulkan implements ClientModInitializer {
      * que sur demande explicite.
      */
     private static boolean demoSwapchain() {
-        return Boolean.parseBoolean(System.getProperty("xalvulkan.demoSwapchain", "false"));
+        return flag("xalvulkan.demoSwapchain", "XALVULKAN_DEMO");
     }
 
-    private static String describe(RuntimeException error) {
+    /** Rendu d'un triangle Vulkan (V3) à la place de l'image du jeu, sur demande explicite. */
+    private static boolean frameDemo() {
+        return flag("xalvulkan.frame", "XALVULKAN_FRAME");
+    }
+
+    private static boolean flag(String property, String environment) {
+        String value = System.getProperty(property);
+        if (value == null) {
+            value = System.getenv(environment);
+        }
+        return value != null && Boolean.parseBoolean(value);
+    }
+
+    private static String describe(Throwable error) {
         StackTraceElement[] frames = error.getStackTrace();
         String first = frames.length > 0 ? frames[0].toString() : "?";
         String second = frames.length > 1 ? frames[1].toString() : "?";

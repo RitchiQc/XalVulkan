@@ -58,6 +58,11 @@ dependencies {
     // version exacte de LWJGL de la cible, et on l'embarque pour que le mod fonctionne.
     add("implementation", "org.lwjgl:lwjgl-vulkan:$lwjglVersion")
     add("include", "org.lwjgl:lwjgl-vulkan:$lwjglVersion")
+    // Compilateur de shaders GLSL -> SPIR-V (étape V3), même version que LWJGL.
+    add("implementation", "org.lwjgl:lwjgl-shaderc:$lwjglVersion")
+    add("runtimeOnly", "org.lwjgl:lwjgl-shaderc:$lwjglVersion:natives-windows")
+    add("include", "org.lwjgl:lwjgl-shaderc:$lwjglVersion")
+    add("include", "org.lwjgl:lwjgl-shaderc:$lwjglVersion:natives-windows")
     add("testImplementation", "org.junit.jupiter:junit-jupiter:5.11.4")
     add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Premier rendu Vulkan (`ShaderCompiler`, `TriangleRenderer`) : shaders GLSL 450 compilés en SPIR-V à l'exécution via `lwjgl-shaderc` (implémentation et natives embarquées en Jar-in-Jar), render pass (attachement couleur `PRESENT_SRC_KHR`), image views, framebuffers, pipeline layout, pipeline graphique (vertex input vide, `TRIANGLE_LIST`, viewport/scissor dynamiques, cull et blend désactivés).
+- `TriangleRenderer.renderAndPresent()` : clear sombre, bind, viewport/scissor, `vkCmdDraw(3)`, submit avec sémaphores/fence, présentation.
+- Getters exposés sur `Swapchain` (handle, dimensions, format, images, sémaphores, fence).
+- Démonstrations opt-in : `-Dxalvulkan.frame=true` (triangle V3) ou `XALVULKAN_FRAME=true`, `-Dxalvulkan.demoSwapchain=true` (clear mauve) ou `XALVULKAN_DEMO=true`.
+- Validé en jeu (1.21.11, RX 9070 XT) : `Rendu V3 : 1 pipeline, 2 framebuffers 854x480, format 44` puis `triangle rendu dans l'image 0 puis présenté`, aucune erreur.
+
 ## 0.3.1
 
 - La présentation de démonstration (image mauve `#8b5cf6`) n'a plus lieu par défaut : la surface et la swapchain sont créées et journalisées, mais rien n'est présenté, pour laisser le jeu affiché normalement en OpenGL. Elle s'active avec `-Dxalvulkan.demoSwapchain=true`.
