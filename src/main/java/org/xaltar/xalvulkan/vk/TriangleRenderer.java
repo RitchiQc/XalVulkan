@@ -198,7 +198,7 @@ public final class TriangleRenderer implements AutoCloseable {
         return out.get(0);
     }
 
-    private static long createShaderModule(VkDevice device, byte[] spirv, MemoryStack stack) {
+    static long createShaderModule(VkDevice device, byte[] spirv, MemoryStack stack) {
         ByteBuffer code = MemoryUtil.memAlloc(spirv.length);
         try {
             code.put(spirv).flip();

@@ -8,6 +8,7 @@ import org.xaltar.xallib.log.LogRecord;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.probe.ProbeReport;
 import org.xaltar.xalvulkan.probe.VulkanProbe;
+import org.xaltar.xalvulkan.vk.FrameCompositor;
 import org.xaltar.xalvulkan.vk.Swapchain;
 import org.xaltar.xalvulkan.vk.TriangleRenderer;
 import org.xaltar.xalvulkan.vk.VkSurface;
@@ -30,6 +31,7 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile VkSurface surface;
     private static volatile Swapchain swapchain;
     private static volatile TriangleRenderer triangleRenderer;
+    private static volatile FrameCompositor frameCompositor;
     private static volatile long frameStartNanos;
     private static volatile long frameCount;
     private static volatile boolean tickHandled;
@@ -75,6 +77,10 @@ public final class XalVulkan implements ClientModInitializer {
             LOG.info("Swapchain V2 : " + swapchain.describe());
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
+            } else if (composeDemo()) {
+                frameCompositor = FrameCompositor.create(context, swapchain);
+                LOG.info("Rendu V3.2 : " + frameCompositor.describe());
+                LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
             } else if (frameDemo()) {
                 triangleRenderer = TriangleRenderer.create(context, swapchain);
                 frameStartNanos = System.nanoTime();
@@ -83,7 +89,8 @@ public final class XalVulkan implements ClientModInitializer {
             } else {
                 LOG.info("Swapchain V2 : présentation de démonstration désactivée "
                         + "(-Dxalvulkan.demoSwapchain=true pour la vider, "
-                        + "-Dxalvulkan.frame=true pour le triangle V3)");
+                        + "-Dxalvulkan.frame=true pour le triangle V3, "
+                        + "-Dxalvulkan.compose=true pour la composition V3.2)");
             }
         } catch (Throwable error) {
             LOG.warn("Swapchain V2 indisponible : " + describe(error));
@@ -104,6 +111,11 @@ public final class XalVulkan implements ClientModInitializer {
         return flag("xalvulkan.frame", "XALVULKAN_FRAME");
     }
 
+    /** Composition OpenGL → Vulkan (V3.2) : la frame du jeu passe par la swapchain Vulkan. */
+    private static boolean composeDemo() {
+        return flag("xalvulkan.compose", "XALVULKAN_COMPOSE");
+    }
+
     private static boolean flag(String property, String environment) {
         String value = System.getProperty(property);
         if (value == null) {
@@ -118,6 +130,21 @@ public final class XalVulkan implements ClientModInitializer {
      * frame a été présentée (le flip GL est alors annulé).
      */
     public static boolean presentFrame() {
+        FrameCompositor compositor = frameCompositor;
+        if (compositor != null) {
+            try {
+                compositor.captureAndPresent();
+                long count = ++frameCount;
+                if (count % 600 == 0) {
+                    LOG.info("Rendu V3.2 : " + count + " frames composées (OpenGL → Vulkan)");
+                }
+                return true;
+            } catch (Throwable error) {
+                LOG.warn("Rendu V3.2 interrompu : " + describe(error));
+                frameCompositor = null;
+                return false;
+            }
+        }
         TriangleRenderer renderer = triangleRenderer;
         if (renderer == null) {
             return false;

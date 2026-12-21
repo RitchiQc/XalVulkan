@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Composition OpenGL → Vulkan (`FrameCompositor`) : à chaque `flipFrame`, la frame OpenGL est lue par `glReadPixels` dans un staging buffer mappé (`HOST_VISIBLE | HOST_COHERENT`), copiée (`vkCmdCopyBufferToImage`) dans une texture `R8G8B8A8_UNORM` (`DEVICE_LOCAL`), échantillonnée par un sampler linéaire (descriptor set `COMBINED_IMAGE_SAMPLER`) et affichée par un quad plein écran dans la swapchain.
+- Mode opt-in : `-Dxalvulkan.compose=true` ou `XALVULKAN_COMPOSE=true` (le mode triangle V3.1 reste avec `xalvulkan.frame`).
+- Validé en jeu (1.21.11, RX 9070 XT) : `Rendu V3.2 : compositeur 854x480…`, `composition OpenGL → Vulkan active`, 600 / 1200 / 1800 frames composées (~60 fps), aucune erreur.
+
 ## 0.5.0
 
 - Boucle de présentation V3.1 : mixin `FlipFrameMixin` sur `RenderSystem.flipFrame` (deux signatures selon la cible, via Stonecutter `//? if <26.1` : `flipFrame(Window, TracyFrameCapture)` en 1.21.11 et `flipFrame(TracyFrameCapture)` en 26.1) ; quand le rendu Vulkan est actif, `XalVulkan.presentFrame()` présente la frame Vulkan et le flip OpenGL est annulé.

@@ -1,0 +1,670 @@
+package org.xaltar.xalvulkan.vk;
+
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.util.shaderc.Shaderc;
+import org.lwjgl.vulkan.*;
+
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
+import java.nio.LongBuffer;
+
+import static org.lwjgl.system.MemoryStack.stackPush;
+import static org.lwjgl.vulkan.KHRSwapchain.*;
+import static org.lwjgl.vulkan.VK10.*;
+
+/**
+ * Compositeur OpenGL → Vulkan (étape V3.2) : la frame rendue par Minecraft en
+ * OpenGL est lue avec {@code glReadPixels}, téléversée dans une texture Vulkan
+ * puis affichée par un quad plein écran dans la swapchain. C'est la brique de
+ * base d'une couche de composition (upscaling, filtres…) qui viendra ensuite.
+ */
+public final class FrameCompositor implements AutoCloseable {
+    static final String VERTEX_SHADER = """
+            #version 450
+            layout(location = 0) out vec2 outUv;
+            void main() {
+                vec2 positions[3] = vec2[](
+                    vec2(-1.0, -1.0),
+                    vec2(3.0, -1.0),
+                    vec2(-1.0, 3.0));
+                vec2 uvs[3] = vec2[](
+                    vec2(0.0, 1.0),
+                    vec2(2.0, 1.0),
+                    vec2(0.0, -1.0));
+                gl_Position = vec4(positions[gl_VertexIndex], 0.0, 1.0);
+                outUv = uvs[gl_VertexIndex];
+            }
+            """;
+
+    static final String FRAGMENT_SHADER = """
+            #version 450
+            layout(location = 0) in vec2 inUv;
+            layout(location = 0) out vec4 outColor;
+            layout(set = 0, binding = 0) uniform sampler2D frameTexture;
+            void main() {
+                outColor = texture(frameTexture, inUv);
+            }
+            """;
+
+    private static final long NO_TIMEOUT = ~0L;
+    private static final int BYTES_PER_PIXEL = 4;
+
+    private final VulkanContext context;
+    private final Swapchain swapchain;
+    private final int width;
+    private final int height;
+    private final long renderPass;
+    private final long[] swapchainViews;
+    private final long[] framebuffers;
+    private final long image;
+    private final long imageMemory;
+    private final long imageView;
+    private final long sampler;
+    private final long stagingBuffer;
+    private final long stagingMemory;
+    private final ByteBuffer stagingView;
+    private final long descriptorSetLayout;
+    private final long descriptorPool;
+    private final long descriptorSet;
+    private final long pipelineLayout;
+    private final long pipeline;
+    private boolean closed;
+
+    private FrameCompositor(
+            VulkanContext context,
+            Swapchain swapchain,
+            long renderPass,
+            long[] swapchainViews,
+            long[] framebuffers,
+            long image,
+            long imageMemory,
+            long imageView,
+            long sampler,
+            long stagingBuffer,
+            long stagingMemory,
+            ByteBuffer stagingView,
+            long descriptorSetLayout,
+            long descriptorPool,
+            long descriptorSet,
+            long pipelineLayout,
+            long pipeline) {
+        this.context = context;
+        this.swapchain = swapchain;
+        this.width = swapchain.width();
+        this.height = swapchain.height();
+        this.renderPass = renderPass;
+        this.swapchainViews = swapchainViews;
+        this.framebuffers = framebuffers;
+        this.image = image;
+        this.imageMemory = imageMemory;
+        this.imageView = imageView;
+        this.sampler = sampler;
+        this.stagingBuffer = stagingBuffer;
+        this.stagingMemory = stagingMemory;
+        this.stagingView = stagingView;
+        this.descriptorSetLayout = descriptorSetLayout;
+        this.descriptorPool = descriptorPool;
+        this.descriptorSet = descriptorSet;
+        this.pipelineLayout = pipelineLayout;
+        this.pipeline = pipeline;
+    }
+
+    private record Staging(long buffer, long memory, ByteBuffer view) {
+    }
+
+    public static FrameCompositor create(VulkanContext context, Swapchain swapchain) {
+        VkDevice device = context.device();
+        int width = swapchain.width();
+        int height = swapchain.height();
+        long renderPass = VK_NULL_HANDLE;
+        long[] swapchainViews = new long[swapchain.images().length];
+        long[] framebuffers = new long[swapchain.images().length];
+        long image = VK_NULL_HANDLE;
+        long imageMemory = VK_NULL_HANDLE;
+        long imageView = VK_NULL_HANDLE;
+        long sampler = VK_NULL_HANDLE;
+        Staging staging = null;
+        long descriptorSetLayout = VK_NULL_HANDLE;
+        long descriptorPool = VK_NULL_HANDLE;
+        long descriptorSet = VK_NULL_HANDLE;
+        long pipelineLayout = VK_NULL_HANDLE;
+        long pipeline = VK_NULL_HANDLE;
+        try (MemoryStack stack = stackPush()) {
+            renderPass = createRenderPass(device, swapchain.format(), stack);
+            for (int index = 0; index < framebuffers.length; index++) {
+                swapchainViews[index] = createImageView(device, swapchain.images()[index], swapchain.format(), stack);
+                framebuffers[index] = createFramebuffer(device, renderPass, swapchainViews[index], width, height, stack);
+            }
+            image = createImage(device, width, height, stack);
+            imageMemory = allocateImageMemory(context, image, stack);
+            imageView = createImageView(device, image, VK_FORMAT_R8G8B8A8_UNORM, stack);
+            sampler = createSampler(device, stack);
+            staging = createStaging(context, width * height * BYTES_PER_PIXEL, stack);
+            descriptorSetLayout = createDescriptorSetLayout(device, stack);
+            descriptorPool = createDescriptorPool(device, stack);
+            descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
+            writeDescriptorSet(device, descriptorSet, imageView, sampler, stack);
+            pipelineLayout = createPipelineLayout(device, descriptorSetLayout, stack);
+            pipeline = createPipeline(device, renderPass, pipelineLayout, stack);
+            return new FrameCompositor(context, swapchain, renderPass, swapchainViews, framebuffers,
+                    image, imageMemory, imageView, sampler,
+                    staging.buffer(), staging.memory(), staging.view(),
+                    descriptorSetLayout, descriptorPool, descriptorSet, pipelineLayout, pipeline);
+        } catch (Throwable error) {
+            if (pipeline != VK_NULL_HANDLE) {
+                vkDestroyPipeline(device, pipeline, null);
+            }
+            if (pipelineLayout != VK_NULL_HANDLE) {
+                vkDestroyPipelineLayout(device, pipelineLayout, null);
+            }
+            if (descriptorPool != VK_NULL_HANDLE) {
+                vkDestroyDescriptorPool(device, descriptorPool, null);
+            }
+            if (descriptorSetLayout != VK_NULL_HANDLE) {
+                vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null);
+            }
+            if (staging != null) {
+                vkDestroyBuffer(device, staging.buffer(), null);
+                vkFreeMemory(device, staging.memory(), null);
+            }
+            if (sampler != VK_NULL_HANDLE) {
+                vkDestroySampler(device, sampler, null);
+            }
+            if (imageView != VK_NULL_HANDLE) {
+                vkDestroyImageView(device, imageView, null);
+            }
+            if (image != VK_NULL_HANDLE) {
+                vkDestroyImage(device, image, null);
+            }
+            if (imageMemory != VK_NULL_HANDLE) {
+                vkFreeMemory(device, imageMemory, null);
+            }
+            for (long framebuffer : framebuffers) {
+                if (framebuffer != VK_NULL_HANDLE) {
+                    vkDestroyFramebuffer(device, framebuffer, null);
+                }
+            }
+            for (long view : swapchainViews) {
+                if (view != VK_NULL_HANDLE) {
+                    vkDestroyImageView(device, view, null);
+                }
+            }
+            if (renderPass != VK_NULL_HANDLE) {
+                vkDestroyRenderPass(device, renderPass, null);
+            }
+            throw error;
+        }
+    }
+
+    private static long createRenderPass(VkDevice device, int format, MemoryStack stack) {
+        VkAttachmentDescription.Buffer attachment = VkAttachmentDescription.calloc(1, stack);
+        attachment.get(0)
+                .format(format)
+                .samples(VK_SAMPLE_COUNT_1_BIT)
+                .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
+                .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+                .finalLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        VkAttachmentReference.Buffer reference = VkAttachmentReference.calloc(1, stack);
+        reference.get(0).attachment(0).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
+        subpass.get(0)
+                .pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS)
+                .colorAttachmentCount(1)
+                .pColorAttachments(reference);
+        VkRenderPassCreateInfo info = VkRenderPassCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
+                .pAttachments(attachment)
+                .pSubpasses(subpass);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateRenderPass(device, info, null, out), "vkCreateRenderPass");
+        return out.get(0);
+    }
+
+    private static long createFramebuffer(
+            VkDevice device, long renderPass, long imageView, int width, int height, MemoryStack stack) {
+        VkFramebufferCreateInfo info = VkFramebufferCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
+                .renderPass(renderPass)
+                .attachmentCount(1)
+                .pAttachments(stack.longs(imageView))
+                .width(width)
+                .height(height)
+                .layers(1);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateFramebuffer(device, info, null, out), "vkCreateFramebuffer");
+        return out.get(0);
+    }
+
+    private static long createImageView(VkDevice device, long image, int format, MemoryStack stack) {
+        VkImageViewCreateInfo info = VkImageViewCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                .image(image)
+                .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                .format(format)
+                .subresourceRange(range -> range
+                        .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                        .baseMipLevel(0)
+                        .levelCount(1)
+                        .baseArrayLayer(0)
+                        .layerCount(1));
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateImageView(device, info, null, out), "vkCreateImageView");
+        return out.get(0);
+    }
+
+    private static long createImage(VkDevice device, int width, int height, MemoryStack stack) {
+        VkImageCreateInfo info = VkImageCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+                .imageType(VK_IMAGE_TYPE_2D)
+                .format(VK_FORMAT_R8G8B8A8_UNORM)
+                .extent(extent -> extent.width(width).height(height).depth(1))
+                .mipLevels(1)
+                .arrayLayers(1)
+                .samples(VK_SAMPLE_COUNT_1_BIT)
+                .tiling(VK_IMAGE_TILING_OPTIMAL)
+                .usage(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
+                .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
+                .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateImage(device, info, null, out), "vkCreateImage");
+        return out.get(0);
+    }
+
+    private static long allocateImageMemory(VulkanContext context, long image, MemoryStack stack) {
+        VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
+        vkGetImageMemoryRequirements(context.device(), image, requirements);
+        int typeIndex = memoryTypeIndex(context.physical(), requirements.memoryTypeBits(),
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, stack);
+        VkMemoryAllocateInfo info = VkMemoryAllocateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+                .allocationSize(requirements.size())
+                .memoryTypeIndex(typeIndex);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkAllocateMemory(context.device(), info, null, out), "vkAllocateMemory");
+        check(vkBindImageMemory(context.device(), image, out.get(0), 0), "vkBindImageMemory");
+        return out.get(0);
+    }
+
+    private static long createSampler(VkDevice device, MemoryStack stack) {
+        VkSamplerCreateInfo info = VkSamplerCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
+                .magFilter(VK_FILTER_LINEAR)
+                .minFilter(VK_FILTER_LINEAR)
+                .mipmapMode(VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                .addressModeU(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                .addressModeV(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateSampler(device, info, null, out), "vkCreateSampler");
+        return out.get(0);
+    }
+
+    private static Staging createStaging(VulkanContext context, int bytes, MemoryStack stack) {
+        VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO)
+                .size(bytes)
+                .usage(VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+                .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
+        LongBuffer buffer = stack.mallocLong(1);
+        check(vkCreateBuffer(context.device(), bufferInfo, null, buffer), "vkCreateBuffer");
+        VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
+        vkGetBufferMemoryRequirements(context.device(), buffer.get(0), requirements);
+        int typeIndex = memoryTypeIndex(context.physical(), requirements.memoryTypeBits(),
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stack);
+        VkMemoryAllocateInfo allocate = VkMemoryAllocateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+                .allocationSize(requirements.size())
+                .memoryTypeIndex(typeIndex);
+        LongBuffer memory = stack.mallocLong(1);
+        check(vkAllocateMemory(context.device(), allocate, null, memory), "vkAllocateMemory");
+        check(vkBindBufferMemory(context.device(), buffer.get(0), memory.get(0), 0), "vkBindBufferMemory");
+        PointerBuffer pointer = stack.mallocPointer(1);
+        check(vkMapMemory(context.device(), memory.get(0), 0, bytes, 0, pointer), "vkMapMemory");
+        ByteBuffer view = MemoryUtil.memByteBuffer(pointer.get(0), bytes);
+        return new Staging(buffer.get(0), memory.get(0), view);
+    }
+
+    private static int memoryTypeIndex(
+            VkPhysicalDevice physical, int typeBits, int requiredFlags, MemoryStack stack) {
+        VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.calloc(stack);
+        vkGetPhysicalDeviceMemoryProperties(physical, properties);
+        for (int index = 0; index < properties.memoryTypeCount(); index++) {
+            if ((typeBits & (1 << index)) != 0
+                    && (properties.memoryTypes(index).propertyFlags() & requiredFlags) == requiredFlags) {
+                return index;
+            }
+        }
+        throw new IllegalStateException("aucun type de mémoire Vulkan pour les drapeaux " + requiredFlags);
+    }
+
+    private static long createDescriptorSetLayout(VkDevice device, MemoryStack stack) {
+        VkDescriptorSetLayoutBinding.Buffer binding = VkDescriptorSetLayoutBinding.calloc(1, stack);
+        binding.get(0)
+                .binding(0)
+                .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                .descriptorCount(1)
+                .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
+        VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
+                .pBindings(binding);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateDescriptorSetLayout(device, info, null, out), "vkCreateDescriptorSetLayout");
+        return out.get(0);
+    }
+
+    private static long createDescriptorPool(VkDevice device, MemoryStack stack) {
+        VkDescriptorPoolSize.Buffer size = VkDescriptorPoolSize.calloc(1, stack);
+        size.get(0)
+                .type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                .descriptorCount(1);
+        VkDescriptorPoolCreateInfo info = VkDescriptorPoolCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
+                .maxSets(1)
+                .pPoolSizes(size);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateDescriptorPool(device, info, null, out), "vkCreateDescriptorPool");
+        return out.get(0);
+    }
+
+    private static long allocateDescriptorSet(VkDevice device, long pool, long layout, MemoryStack stack) {
+        VkDescriptorSetAllocateInfo info = VkDescriptorSetAllocateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
+                .descriptorPool(pool)
+                .pSetLayouts(stack.longs(layout));
+        LongBuffer out = stack.mallocLong(1);
+        check(vkAllocateDescriptorSets(device, info, out), "vkAllocateDescriptorSets");
+        return out.get(0);
+    }
+
+    private static void writeDescriptorSet(
+            VkDevice device, long set, long imageView, long sampler, MemoryStack stack) {
+        VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack);
+        imageInfo.get(0)
+                .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                .imageView(imageView)
+                .sampler(sampler);
+        VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
+        write.get(0)
+                .sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+                .dstSet(set)
+                .dstBinding(0)
+                .descriptorCount(1)
+                .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                .pImageInfo(imageInfo);
+        vkUpdateDescriptorSets(device, write, null);
+    }
+
+    private static long createPipelineLayout(VkDevice device, long descriptorSetLayout, MemoryStack stack) {
+        VkPipelineLayoutCreateInfo info = VkPipelineLayoutCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
+                .pSetLayouts(stack.longs(descriptorSetLayout));
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreatePipelineLayout(device, info, null, out), "vkCreatePipelineLayout");
+        return out.get(0);
+    }
+
+    private static long createPipeline(VkDevice device, long renderPass, long layout, MemoryStack stack) {
+        byte[] vertexSpirv = ShaderCompiler.compile(
+                "xalvulkan-compose.vert", Shaderc.shaderc_glsl_vertex_shader, VERTEX_SHADER);
+        byte[] fragmentSpirv = ShaderCompiler.compile(
+                "xalvulkan-compose.frag", Shaderc.shaderc_glsl_fragment_shader, FRAGMENT_SHADER);
+        long vertexModule = TriangleRenderer.createShaderModule(device, vertexSpirv, stack);
+        long fragmentModule = TriangleRenderer.createShaderModule(device, fragmentSpirv, stack);
+        try {
+            VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+            stages.get(0)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                    .stage(VK_SHADER_STAGE_VERTEX_BIT)
+                    .module(vertexModule)
+                    .pName(stack.UTF8("main"));
+            stages.get(1)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                    .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
+                    .module(fragmentModule)
+                    .pName(stack.UTF8("main"));
+            VkPipelineVertexInputStateCreateInfo vertexInput = VkPipelineVertexInputStateCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+            VkPipelineInputAssemblyStateCreateInfo inputAssembly = VkPipelineInputAssemblyStateCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO)
+                    .topology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+                    .primitiveRestartEnable(false);
+            VkPipelineViewportStateCreateInfo viewportState = VkPipelineViewportStateCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO)
+                    .viewportCount(1)
+                    .scissorCount(1);
+            VkPipelineRasterizationStateCreateInfo rasterization = VkPipelineRasterizationStateCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
+                    .polygonMode(VK_POLYGON_MODE_FILL)
+                    .cullMode(VK_CULL_MODE_NONE)
+                    .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE)
+                    .lineWidth(1.0f);
+            VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
+                    .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
+            VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
+                    VkPipelineColorBlendAttachmentState.calloc(1, stack);
+            blendAttachment.get(0)
+                    .blendEnable(false)
+                    .colorWriteMask(VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+                            | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
+            VkPipelineColorBlendStateCreateInfo colorBlend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)
+                    .pAttachments(blendAttachment);
+            VkPipelineDynamicStateCreateInfo dynamicState = VkPipelineDynamicStateCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
+                    .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR));
+            VkGraphicsPipelineCreateInfo.Buffer pipelineInfo = VkGraphicsPipelineCreateInfo.calloc(1, stack);
+            pipelineInfo.get(0)
+                    .sType(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO)
+                    .pStages(stages)
+                    .pVertexInputState(vertexInput)
+                    .pInputAssemblyState(inputAssembly)
+                    .pViewportState(viewportState)
+                    .pRasterizationState(rasterization)
+                    .pMultisampleState(multisample)
+                    .pColorBlendState(colorBlend)
+                    .pDynamicState(dynamicState)
+                    .layout(layout)
+                    .renderPass(renderPass)
+                    .subpass(0)
+                    .basePipelineHandle(VK_NULL_HANDLE)
+                    .basePipelineIndex(-1);
+            LongBuffer out = stack.mallocLong(1);
+            check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, pipelineInfo, null, out),
+                    "vkCreateGraphicsPipelines");
+            return out.get(0);
+        } finally {
+            vkDestroyShaderModule(device, vertexModule, null);
+            vkDestroyShaderModule(device, fragmentModule, null);
+        }
+    }
+
+    /**
+     * Lit la frame OpenGL courante, la téléverse dans la texture Vulkan puis
+     * l'affiche en plein écran dans la swapchain.
+     */
+    public String captureAndPresent() {
+        GL11.glReadBuffer(GL11.GL_BACK);
+        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
+        GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
+        VkDevice device = context.device();
+        VkCommandBuffer commandBuffer = context.commandBuffer();
+        try (MemoryStack stack = stackPush()) {
+            IntBuffer imageIndex = stack.mallocInt(1);
+            int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), NO_TIMEOUT,
+                    swapchain.imageAvailable(), VK_NULL_HANDLE, imageIndex);
+            if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
+                throw new IllegalStateException("vkAcquireNextImageKHR a échoué (VkResult " + acquire + ")");
+            }
+            int index = imageIndex.get(0);
+            check(vkResetCommandBuffer(commandBuffer, 0), "vkResetCommandBuffer");
+            VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+            check(vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer");
+            uploadFrame(stack, commandBuffer);
+            drawFrame(stack, commandBuffer, index);
+            check(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
+            presentFrame(stack, commandBuffer, index);
+            return "frame " + width + "x" + height + " composée";
+        }
+    }
+
+    /** Barrières + copie du staging buffer (pixels GL) vers la texture Vulkan. */
+    private void uploadFrame(MemoryStack stack, VkCommandBuffer commandBuffer) {
+        VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
+                .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                .baseMipLevel(0)
+                .levelCount(1)
+                .baseArrayLayer(0)
+                .layerCount(1);
+        VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+        barrier.get(0)
+                .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                .srcAccessMask(0)
+                .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+                .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresourceRange(range);
+        vkCmdPipelineBarrier(commandBuffer,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, null, null, barrier);
+
+        VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+        region.get(0)
+                .bufferOffset(0)
+                .bufferRowLength(0)
+                .bufferImageHeight(0)
+                .imageSubresource(sub -> sub
+                        .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0)
+                        .baseArrayLayer(0)
+                        .layerCount(1))
+                .imageOffset(offset -> offset.x(0).y(0).z(0))
+                .imageExtent(extent -> extent.width(width).height(height).depth(1));
+        vkCmdCopyBufferToImage(commandBuffer, stagingBuffer, image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+
+        barrier.get(0)
+                .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
+                .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        vkCmdPipelineBarrier(commandBuffer,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                0, null, null, barrier);
+    }
+
+    /** Quad plein écran échantillonnant la texture de la frame. */
+    private void drawFrame(MemoryStack stack, VkCommandBuffer commandBuffer, int index) {
+        VkClearValue.Buffer clear = VkClearValue.calloc(1, stack);
+        clear.get(0).color().float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 1.0f);
+        VkRenderPassBeginInfo renderPassInfo = VkRenderPassBeginInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
+                .renderPass(renderPass)
+                .framebuffer(framebuffers[index])
+                .renderArea(area -> area
+                        .offset(offset -> offset.x(0).y(0))
+                        .extent(extent -> extent.width(width).height(height)))
+                .pClearValues(clear);
+        vkCmdBeginRenderPass(commandBuffer, renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
+                stack.longs(descriptorSet), null);
+        VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
+        viewport.get(0)
+                .x(0.0f)
+                .y(0.0f)
+                .width(width)
+                .height(height)
+                .minDepth(0.0f)
+                .maxDepth(1.0f);
+        vkCmdSetViewport(commandBuffer, 0, viewport);
+        VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
+        scissor.get(0)
+                .offset(offset -> offset.x(0).y(0))
+                .extent(extent -> extent.width(width).height(height));
+        vkCmdSetScissor(commandBuffer, 0, scissor);
+        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+        vkCmdEndRenderPass(commandBuffer);
+    }
+
+    private void presentFrame(MemoryStack stack, VkCommandBuffer commandBuffer, int index) {
+        VkDevice device = context.device();
+        VkQueue queue = context.graphicsQueue();
+        LongBuffer waitSemaphore = stack.longs(swapchain.imageAvailable());
+        IntBuffer waitStages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        PointerBuffer commandBuffers = stack.pointers(commandBuffer);
+        LongBuffer signalSemaphore = stack.longs(swapchain.renderFinished());
+        VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                .waitSemaphoreCount(1)
+                .pWaitSemaphores(waitSemaphore)
+                .pWaitDstStageMask(waitStages)
+                .pCommandBuffers(commandBuffers)
+                .pSignalSemaphores(signalSemaphore);
+        check(vkQueueSubmit(queue, submit, swapchain.fence()), "vkQueueSubmit");
+        check(vkWaitForFences(device, swapchain.fence(), true, NO_TIMEOUT), "vkWaitForFences");
+        check(vkResetFences(device, swapchain.fence()), "vkResetFences");
+
+        VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR)
+                .pWaitSemaphores(signalSemaphore)
+                .swapchainCount(1)
+                .pSwapchains(stack.longs(swapchain.handle()))
+                .pImageIndices(stack.ints(index));
+        int presented = vkQueuePresentKHR(queue, present);
+        if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
+            throw new IllegalStateException("vkQueuePresentKHR a échoué (VkResult " + presented + ")");
+        }
+        check(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+    }
+
+    public String describe() {
+        return "compositeur " + width + "x" + height + ", texture R8G8B8A8_UNORM "
+                + (width * height * BYTES_PER_PIXEL) + " octets par frame";
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        VkDevice device = context.device();
+        vkDeviceWaitIdle(device);
+        vkDestroyPipeline(device, pipeline, null);
+        vkDestroyPipelineLayout(device, pipelineLayout, null);
+        vkDestroyDescriptorPool(device, descriptorPool, null);
+        vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null);
+        vkDestroySampler(device, sampler, null);
+        vkDestroyImageView(device, imageView, null);
+        vkDestroyImage(device, image, null);
+        vkFreeMemory(device, imageMemory, null);
+        vkUnmapMemory(device, stagingMemory);
+        vkDestroyBuffer(device, stagingBuffer, null);
+        vkFreeMemory(device, stagingMemory, null);
+        for (long framebuffer : framebuffers) {
+            vkDestroyFramebuffer(device, framebuffer, null);
+        }
+        for (long view : swapchainViews) {
+            vkDestroyImageView(device, view, null);
+        }
+        vkDestroyRenderPass(device, renderPass, null);
+    }
+
+    private static void check(int result, String operation) {
+        if (result != VK_SUCCESS) {
+            throw new IllegalStateException(operation + " a échoué (VkResult " + result + ")");
+        }
+    }
+}
