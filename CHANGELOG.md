@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Upscaler spatial avec netteté adaptative (V4.1) : en mode upscale, la passe d'affichage utilise `UPSCALE_FRAGMENT_SHADER` (5 taps, contraste local, renforcement borné min/max type RCAS) au lieu du bilinéaire simple.
+- Push constant (16 octets, stage fragment) ajoutée au pipeline layout du compositeur pour transmettre les tailles source et cible.
+- Test de garde-fou `upscaleShaderAppliesAdaptiveSharpening`.
+- Validé en jeu (1.21.11, RX 9070 XT) : `upscale 0.5 (rendu interne 427x240 → 854x480)`, 600 / 1200 frames composées, aucune erreur.
+
 ## 0.7.1
 
 - Correction de l'orientation de l'image en mode upscale (échelle < 1) : la passe d'affichage utilise un vertex shader à UV directs (`VERTEX_SHADER_DIRECT`) au lieu de ré-appliquer l'inversion des UV utilisée pour lire l'image OpenGL (double inversion qui retournait l'image verticalement).

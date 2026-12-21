@@ -72,6 +72,38 @@ public final class FrameCompositor implements AutoCloseable {
             }
             """;
 
+    /**
+     * Upscaler spatial (V4.1) : échantillonnage bilinéaire + netteté adaptative
+     * de type RCAS (contraste local, résultat borné entre le min et le max des
+     * 5 taps pour éviter les halos). Les tailles source et cible arrivent par
+     * push constant.
+     */
+    static final String UPSCALE_FRAGMENT_SHADER = """
+            #version 450
+            layout(location = 0) in vec2 inUv;
+            layout(location = 0) out vec4 outColor;
+            layout(set = 0, binding = 0) uniform sampler2D frameTexture;
+            layout(push_constant) uniform Params {
+                vec2 sourceSize;
+                vec2 targetSize;
+            } params;
+            void main() {
+                vec2 texel = 1.0 / params.sourceSize;
+                vec3 center = texture(frameTexture, inUv).rgb;
+                vec3 up = texture(frameTexture, inUv + vec2(0.0, -texel.y)).rgb;
+                vec3 down = texture(frameTexture, inUv + vec2(0.0, texel.y)).rgb;
+                vec3 left = texture(frameTexture, inUv + vec2(-texel.x, 0.0)).rgb;
+                vec3 right = texture(frameTexture, inUv + vec2(texel.x, 0.0)).rgb;
+                vec3 low = min(center, min(min(up, down), min(left, right)));
+                vec3 high = max(center, max(max(up, down), max(left, right)));
+                vec3 blur = (up + down + left + right) * 0.25;
+                float contrast = length(center - blur);
+                float amount = clamp(contrast * 4.0, 0.0, 0.8);
+                vec3 sharp = clamp(center + (center - blur) * amount, low, high);
+                outColor = vec4(sharp, 1.0);
+            }
+            """;
+
     private static final long NO_TIMEOUT = ~0L;
     private static final int BYTES_PER_PIXEL = 4;
 
@@ -193,9 +225,12 @@ public final class FrameCompositor implements AutoCloseable {
             descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
             writeDescriptorSet(device, descriptorSet, imageView, sampler, stack);
             pipelineLayout = createPipelineLayout(device, descriptorSetLayout, stack);
-            // Avec upscale, la passe d'affichage lit une cible déjà à l'endroit : UV directs.
+            // Avec upscale, la passe d'affichage lit une cible déjà à l'endroit : UV directs + netteté adaptative.
+            boolean upscale = scale < 0.99f;
             pipeline = createPipeline(device, renderPass, pipelineLayout,
-                    scale < 0.99f ? VERTEX_SHADER_DIRECT : VERTEX_SHADER, stack);
+                    upscale ? VERTEX_SHADER_DIRECT : VERTEX_SHADER,
+                    upscale ? UPSCALE_FRAGMENT_SHADER : FRAGMENT_SHADER,
+                    stack);
             if (scale < 0.99f) {
                 scaled = createScaled(device, context, descriptorPool, descriptorSetLayout, pipelineLayout,
                         sampler, width, height, scale, stack);
@@ -455,20 +490,27 @@ public final class FrameCompositor implements AutoCloseable {
     }
 
     private static long createPipelineLayout(VkDevice device, long descriptorSetLayout, MemoryStack stack) {
+        VkPushConstantRange.Buffer pushConstant = VkPushConstantRange.calloc(1, stack);
+        pushConstant.get(0)
+                .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT)
+                .offset(0)
+                .size(16);
         VkPipelineLayoutCreateInfo info = VkPipelineLayoutCreateInfo.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
-                .pSetLayouts(stack.longs(descriptorSetLayout));
+                .pSetLayouts(stack.longs(descriptorSetLayout))
+                .pPushConstantRanges(pushConstant);
         LongBuffer out = stack.mallocLong(1);
         check(vkCreatePipelineLayout(device, info, null, out), "vkCreatePipelineLayout");
         return out.get(0);
     }
 
     private static long createPipeline(
-            VkDevice device, long renderPass, long layout, String vertexSource, MemoryStack stack) {
+            VkDevice device, long renderPass, long layout,
+            String vertexSource, String fragmentSource, MemoryStack stack) {
         byte[] vertexSpirv = ShaderCompiler.compile(
                 "xalvulkan-compose.vert", Shaderc.shaderc_glsl_vertex_shader, vertexSource);
         byte[] fragmentSpirv = ShaderCompiler.compile(
-                "xalvulkan-compose.frag", Shaderc.shaderc_glsl_fragment_shader, FRAGMENT_SHADER);
+                "xalvulkan-compose.frag", Shaderc.shaderc_glsl_fragment_shader, fragmentSource);
         long vertexModule = TriangleRenderer.createShaderModule(device, vertexSpirv, stack);
         long fragmentModule = TriangleRenderer.createShaderModule(device, fragmentSpirv, stack);
         try {
@@ -566,9 +608,9 @@ public final class FrameCompositor implements AutoCloseable {
             uploadFrame(stack, commandBuffer);
             if (scaled != null) {
                 downscaleFrame(stack, commandBuffer);
-                drawFrame(stack, commandBuffer, index, scaled.descriptorSet());
+                drawFrame(stack, commandBuffer, index, scaled.descriptorSet(), true);
             } else {
-                drawFrame(stack, commandBuffer, index, descriptorSet);
+                drawFrame(stack, commandBuffer, index, descriptorSet, false);
             }
             check(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
             presentFrame(stack, commandBuffer, index);
@@ -625,7 +667,8 @@ public final class FrameCompositor implements AutoCloseable {
     }
 
     /** Quad plein écran échantillonnant la texture indiquée par {@code set}. */
-    private void drawFrame(MemoryStack stack, VkCommandBuffer commandBuffer, int index, long set) {
+    private void drawFrame(
+            MemoryStack stack, VkCommandBuffer commandBuffer, int index, long set, boolean upscale) {
         VkClearValue.Buffer clear = VkClearValue.calloc(1, stack);
         clear.get(0).color().float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 1.0f);
         VkRenderPassBeginInfo renderPassInfo = VkRenderPassBeginInfo.calloc(stack)
@@ -640,6 +683,10 @@ public final class FrameCompositor implements AutoCloseable {
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
                 stack.longs(set), null);
+        if (upscale) {
+            vkCmdPushConstants(commandBuffer, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                    stack.floats((float) scaled.width(), (float) scaled.height(), (float) width, (float) height));
+        }
         VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
         viewport.get(0)
                 .x(0.0f)
@@ -829,7 +876,7 @@ public final class FrameCompositor implements AutoCloseable {
         long framebuffer = createFramebuffer(device, renderPass, view, scaledWidth, scaledHeight, stack);
         long descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
         writeDescriptorSet(device, descriptorSet, view, sampler, stack);
-        long pipeline = createPipeline(device, renderPass, pipelineLayout, VERTEX_SHADER, stack);
+        long pipeline = createPipeline(device, renderPass, pipelineLayout, VERTEX_SHADER, FRAGMENT_SHADER, stack);
         return new Scaled(factor, scaledWidth, scaledHeight, image, memory, view, framebuffer,
                 renderPass, pipeline, descriptorSet);
     }

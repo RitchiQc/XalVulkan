@@ -15,4 +15,13 @@ class FrameCompositorShaderTest {
         assertTrue(FrameCompositor.VERTEX_SHADER_DIRECT.contains("vec2(0.0, 0.0)"));
         assertTrue(FrameCompositor.VERTEX_SHADER_DIRECT.contains("vec2(0.0, 2.0)"));
     }
+
+    @Test
+    void upscaleShaderAppliesAdaptiveSharpening() {
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.startsWith("#version 450"));
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("layout(push_constant)"));
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("params.sourceSize"));
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("clamp("));
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("texture(frameTexture"));
+    }
 }
