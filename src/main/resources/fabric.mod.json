@@ -18,6 +18,12 @@
       "org.xaltar.xalvulkan.XalVulkan"
     ]
   },
+  "mixins": [
+    {
+      "config": "xalvulkan.client.mixins.json",
+      "environment": "client"
+    }
+  ],
   "depends": {
     "fabricloader": ">=0.20.0",
     "minecraft": "${mc_compat}",

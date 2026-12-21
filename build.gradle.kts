@@ -69,9 +69,11 @@ tasks.processResources {
         "version" to "$modVersion+$mcVersion",
         "mc_compat" to modMcCompat,
         "java" to javaVersion.toString(),
+        "mixin_compat" to if (legacy) "JAVA_21" else "JAVA_25",
     )
     inputs.properties(props)
     filesMatching("fabric.mod.json") { expand(props) }
+    filesMatching("*.mixins.json") { expand(props) }
 }
 
 tasks.test {

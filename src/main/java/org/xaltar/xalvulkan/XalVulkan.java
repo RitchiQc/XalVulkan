@@ -8,6 +8,8 @@ import org.xaltar.xallib.log.LogRecord;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.probe.ProbeReport;
 import org.xaltar.xalvulkan.probe.VulkanProbe;
+import org.xaltar.xalvulkan.vk.Swapchain;
+import org.xaltar.xalvulkan.vk.VkSurface;
 import org.xaltar.xalvulkan.vk.VulkanContext;
 
 /**
@@ -23,6 +25,10 @@ public final class XalVulkan implements ClientModInitializer {
     private static final Logger SLF4J = LoggerFactory.getLogger("XalVulkan");
     private static final XalLog LOG = XalLog.forTag("XalVulkan");
     private static volatile ProbeReport report;
+    private static volatile VulkanContext context;
+    private static volatile VkSurface surface;
+    private static volatile Swapchain swapchain;
+    private static volatile boolean tickHandled;
 
     @Override
     public void onInitializeClient() {
@@ -37,19 +43,57 @@ public final class XalVulkan implements ClientModInitializer {
         for (String line : result.format().split("\n")) {
             LOG.info(line);
         }
-        try (VulkanContext context = VulkanContext.create()) {
+        try {
+            context = VulkanContext.create();
             LOG.info("Contexte Vulkan V1 : " + context.describe());
             LOG.info("Contexte Vulkan V1 : " + context.recordEmptyCommandBuffer());
-            LOG.info("Contexte Vulkan V1 libéré (la swapchain sera branchée en V2)");
         } catch (RuntimeException error) {
-            LOG.warn("Contexte Vulkan V1 indisponible : "
-                    + error.getClass().getSimpleName() + " : " + error.getMessage());
+            LOG.warn("Contexte Vulkan V1 indisponible : " + describe(error));
         }
+    }
+
+    public static boolean isTickHandled() {
+        return tickHandled;
+    }
+
+    /** Appelé au premier tick (la fenêtre GLFW existe) : surface, swapchain et présentation. */
+    public static void onFirstTick(long glfwWindow) {
+        tickHandled = true;
+        if (context == null) {
+            LOG.warn("Swapchain V2 ignorée : aucun contexte Vulkan");
+            return;
+        }
+        try {
+            LOG.info("Fenêtre GLFW : 0x" + Long.toHexString(glfwWindow));
+            surface = VkSurface.create(context, glfwWindow);
+            LOG.info("Surface Vulkan V2 : " + surface.description());
+            swapchain = Swapchain.create(context, surface);
+            LOG.info("Swapchain V2 : " + swapchain.describe());
+            LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
+        } catch (RuntimeException error) {
+            LOG.warn("Swapchain V2 indisponible : " + describe(error));
+        }
+    }
+
+    private static String describe(RuntimeException error) {
+        StackTraceElement[] frames = error.getStackTrace();
+        String first = frames.length > 0 ? frames[0].toString() : "?";
+        String second = frames.length > 1 ? frames[1].toString() : "?";
+        return error.getClass().getSimpleName() + " : " + error.getMessage()
+                + " @ " + first + " <- " + second;
     }
 
     /** Dernier rapport de sonde, ou {@code null} si le client n'a pas encore démarré. */
     public static ProbeReport report() {
         return report;
+    }
+
+    public static VulkanContext context() {
+        return context;
+    }
+
+    public static Swapchain swapchain() {
+        return swapchain;
     }
 
     private static void forwardLog(LogRecord record) {

@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "org.xaltar.xalvulkan.mixin",
+  "compatibilityLevel": "${mixin_compat}",
+  "client": [
+    "MinecraftMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
