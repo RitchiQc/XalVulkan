@@ -78,7 +78,7 @@ public final class XalVulkan implements ClientModInitializer {
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
             } else if (composeDemo()) {
-                frameCompositor = FrameCompositor.create(context, swapchain);
+                frameCompositor = FrameCompositor.create(context, swapchain, renderScale());
                 LOG.info("Rendu V3.2 : " + frameCompositor.describe());
                 LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
             } else if (frameDemo()) {
@@ -114,6 +114,26 @@ public final class XalVulkan implements ClientModInitializer {
     /** Composition OpenGL → Vulkan (V3.2) : la frame du jeu passe par la swapchain Vulkan. */
     private static boolean composeDemo() {
         return flag("xalvulkan.compose", "XALVULKAN_COMPOSE");
+    }
+
+    /**
+     * Facteur de rendu interne (0,25 à 1,0) pour la chaîne d'upscaling (V4) :
+     * la frame est réduite dans une cible intermédiaire puis agrandie vers la
+     * swapchain. 1,0 = composition directe (V3.2).
+     */
+    private static float renderScale() {
+        String value = System.getProperty("xalvulkan.scale");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_SCALE");
+        }
+        if (value == null || value.isBlank()) {
+            return 1.0f;
+        }
+        try {
+            return Math.max(0.25f, Math.min(1.0f, Float.parseFloat(value.trim())));
+        } catch (NumberFormatException error) {
+            return 1.0f;
+        }
     }
 
     private static boolean flag(String property, String environment) {

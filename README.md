@@ -7,7 +7,7 @@ Il s'appuie sur la bibliothèque maison [XalLib](https://github.com/RitchiQc/Xal
 
 Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2–26.3, par défaut en 26.4). XalVulkan couvre les versions antérieures (1.21.11 et 26.1.x), qui n'ont qu'OpenGL.
 
-## État actuel — V3.2 (composition OpenGL → Vulkan)
+## État actuel — V4 (chaîne d'upscaling en deux passes)
 
 - Socle multi-version : 2 cibles Stonecutter (`1.21.11`, `26.1`), un jar par cible.
 - `fabric.mod.json` minimal : `fabricloader`, `minecraft`, `java` uniquement.
@@ -16,15 +16,16 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
 - **V2 — swapchain** (`VkSurface`, `Swapchain`, mixin `MinecraftMixin`) : au premier tick, le handle de la fenêtre GLFW (`Window.handle()`) est transmis ; sous Windows le HWND est obtenu par `glfwGetWin32Window` puis `vkCreateWin32SurfaceKHR`. La swapchain choisit son format (`B8G8R8A8_UNORM` en priorité), son mode de présentation (`MAILBOX` puis `FIFO`) et sa taille (`SwapchainChoice`, logique pure testée), crée images, sémaphores et fence. `clearAndPresent()` acquiert une image, l'efface en violet Xaltar (`#8b5cf6`) puis la présente.
 - **V3 — premier rendu** (`ShaderCompiler`, `TriangleRenderer`) : shaders GLSL 450 compilés en SPIR-V à l'exécution via `lwjgl-shaderc` (embarqué en Jar-in-Jar), render pass, image views, framebuffers, pipeline graphique (vertex input vide, `TRIANGLE_LIST`, viewport/scissor dynamiques, pas de cull, pas de blend), triangle dégradé animé par push constant `time`.
 - **V3.1 — boucle de présentation** (`FlipFrameMixin`) : `RenderSystem.flipFrame` est intercepté (deux signatures, Stonecutter `//? if <26.1`) ; la frame Vulkan est présentée **à chaque frame** à la place du flip OpenGL.
-- **V3.2 — composition OpenGL → Vulkan** (`FrameCompositor`) : à chaque `flipFrame`, la frame rendue par Minecraft en OpenGL est lue avec `glReadPixels` dans un **staging buffer** mappé (`HOST_VISIBLE | HOST_COHERENT`), copiée (`vkCmdCopyBufferToImage`) dans une **texture Vulkan** `R8G8B8A8_UNORM` (`DEVICE_LOCAL`), échantillonnée par un sampler linéaire via un **descriptor set** (`COMBINED_IMAGE_SAMPLER`) et affichée par un **quad plein écran** — la swapchain Vulkan présente donc l'image réelle du jeu. C'est la base sur laquelle brancher l'upscaling (FSR/DLSS) et des filtres en post-traitement.
+- **V3.2 — composition OpenGL → Vulkan** (`FrameCompositor`) : à chaque `flipFrame`, la frame rendue par Minecraft en OpenGL est lue avec `glReadPixels` dans un **staging buffer** mappé (`HOST_VISIBLE | HOST_COHERENT`), copiée (`vkCmdCopyBufferToImage`) dans une **texture Vulkan** `R8G8B8A8_UNORM` (`DEVICE_LOCAL`), échantillonnée par un sampler linéaire via un **descriptor set** (`COMBINED_IMAGE_SAMPLER`) et affichée par un **quad plein écran** — la swapchain Vulkan présente donc l'image réelle du jeu.
+- **V4 — chaîne d'upscaling en deux passes** (`FrameCompositor` avec facteur d'échelle) : quand `XALVULKAN_SCALE` (ou `-Dxalvulkan.scale=`) est inférieur à 1 (0,25 à 1,0), une **cible de rendu interne réduite** (`largeur × facteur`, format `R8G8B8A8_UNORM`, `COLOR_ATTACHMENT | SAMPLED`, `finalLayout SHADER_READ_ONLY_OPTIMAL`) est créée avec son render pass, son framebuffer, un second pipeline (layout partagé) et un **second descriptor set** : la passe A réduit la source dans la cible interne, la passe B l'agrandit vers la swapchain (échantillonnage linéaire). 1,0 = composition directe V3.2. C'est la structure d'un FSR spatial (réduction + reconstruction) et le point d'insertion du vrai FidelityFX.
 - **`ExtensionCatalog`** : extensions suivies (`VK_KHR_surface`, `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`, `VK_EXT_hdr_metadata`, `VK_EXT_debug_utils`…), classées par rôle et par portée (instance/device).
 - **`ProbeReport`** : résultat de la sonde, formatable (`chargeur Vulkan 1.4.359`, par adaptateur `[x] / [ ]` pour chaque extension suivie).
 - Journal : `[XalVulkan] ...` via XalLib → SLF4J.
 
-> Limites V3.2 :
+> Limites V4 :
 > - la surface Vulkan n'est implémentée que pour **Windows** (`VK_KHR_win32_surface`) ; sous Linux/macOS la swapchain est ignorée avec un message explicite, sans impact sur le jeu ;
-> - les modes qui présentent une image Vulkan (clear mauve, triangle, composition) recouvrent la fenêtre du jeu, qui partage le même HWND que le contexte OpenGL : ils sont désactivés par défaut (`-Dxalvulkan.demoSwapchain=true`, `-Dxalvulkan.frame=true`, `-Dxalvulkan.compose=true`, ou `XALVULKAN_DEMO=true`, `XALVULKAN_FRAME=true`, `XALVULKAN_COMPOSE=true`). Sans eux, la surface et la swapchain sont créées et journalisées, mais rien n'est présenté — le jeu reste affiché normalement en OpenGL ;
-> - la composition passe par `glReadPixels` (lecture synchrone du framebuffer OpenGL) et suppose que la taille de la fenêtre correspond à celle de la swapchain (pas encore de gestion du redimensionnement ni d'anneaux de frames) ; le rendu de Minecraft n'est pas encore remplacé, seule l'image finale transite par Vulkan.
+> - les modes qui présentent une image Vulkan (clear mauve, triangle, composition, upscale) recouvrent la fenêtre du jeu, qui partage le même HWND que le contexte OpenGL : ils sont désactivés par défaut (`XALVULKAN_DEMO`, `XALVULKAN_FRAME`, `XALVULKAN_COMPOSE` / `-Dxalvulkan.*`, plus `XALVULKAN_SCALE` pour le facteur) ; sans eux, la surface et la swapchain sont créées et journalisées mais rien n'est présenté ;
+> - la réduction interne (facteur < 1) ne dégrade pas encore le rendu Minecraft lui-même : `glReadPixels` lit toujours la pleine résolution, la baisse de résolution est donc une **démonstration de la chaîne** (l'image est visuellement adoucie) et non un gain de performance ; le vrai upscaler (FSR 3.1 / FSR 4.1.2) et la réduction effective du rendu du jeu restent à faire.
 
 ## Validation en jeu
 
@@ -78,6 +79,18 @@ Composition OpenGL → Vulkan V3.2 (`XALVULKAN_COMPOSE=true`) :
 
 L'image du jeu reste visuellement identique (blit 1:1), mais elle est désormais lue depuis OpenGL, copiée dans une texture Vulkan et présentée par la swapchain Vulkan (~60 fps) — c'est la base des post-traitements (upscaling FSR, filtres).
 
+Upscaling V4 (`XALVULKAN_COMPOSE=true` + `XALVULKAN_SCALE=0.5`) :
+
+```
+[XalVulkan] Rendu V3.2 : compositeur 854x480, texture R8G8B8A8_UNORM 1639680 octets par frame, upscale 0.5 (rendu interne 427x240 → 854x480)
+[XalVulkan] Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)
+[XalVulkan] Rendu V3.2 : 600 frames composées (OpenGL → Vulkan)
+[XalVulkan] Rendu V3.2 : 1200 frames composées (OpenGL → Vulkan)
+[XalVulkan] Rendu V3.2 : 1800 frames composées (OpenGL → Vulkan)
+```
+
+La frame passe par une cible interne 427×240 puis est agrandie en 854×480 : l'image est visuellement adoucie, ce qui valide la chaîne réduction + reconstruction (structure d'un FSR spatial).
+
 Notes :
 
 - Les extensions de **surface** (`VK_KHR_surface`, `VK_KHR_win32_surface`…) et `VK_EXT_debug_utils` sont des extensions **d'instance** (`vkEnumerateInstanceExtensionProperties`) ; `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`… sont des extensions **de device**.
@@ -94,7 +107,9 @@ Notes :
 | **V3** | Premier rendu Vulkan : render pass, shaders GLSL → SPIR-V, pipeline, triangle dessiné et présenté (fait) |
 | **V3.1** | Boucle de présentation : `flipFrame` intercepté, frame Vulkan (triangle animé) présentée à chaque frame (fait) |
 | **V3.2** | Composition OpenGL → Vulkan : frame du jeu lue (`glReadPixels`), copiée en texture Vulkan, affichée en plein écran (fait) |
-| V4 | Post-traitement Vulkan sur la frame composée (filtres, upscaling FSR 3.1 → FSR 4.1.2) puis couche GL → VK complète |
+| **V4** | Chaîne d'upscaling en deux passes : cible interne réduite (`XALVULKAN_SCALE`) puis upscale plein écran (fait) |
+| V4.1 | Vrai upscaler : FSR 3.1 (EASU/RCAS) puis FSR 4.1.2, et réduction effective du rendu du jeu |
+| V5 | Couche GL → VK complète (remplacement progressif du rendu OpenGL) |
 | Ensuite | Compatibilité Sodium 0.8/0.9, shim OpenGL, latence (Anti-Lag 2 / Reflex), upscaling FSR |
 
 ## Développement

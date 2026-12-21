@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Chaîne d'upscaling en deux passes (`FrameCompositor` avec facteur d'échelle, `XALVULKAN_SCALE` / `-Dxalvulkan.scale`, 0,25 à 1,0) : cible de rendu interne réduite (`COLOR_ATTACHMENT | SAMPLED`, `finalLayout SHADER_READ_ONLY_OPTIMAL`), render pass, framebuffer, second pipeline et second descriptor set ; passe A de réduction, passe B d'agrandissement vers la swapchain.
+- Pool de descripteurs porté à 2 sets ; `Scaled` regroupe les ressources internes et est libéré dans `close()` et en cas d'échec de création.
+- Validé en jeu (1.21.11, RX 9070 XT) : `upscale 0.5 (rendu interne 427x240 → 854x480)`, 600 / 1200 / 1800 frames composées, aucune erreur.
+
 ## 0.6.0
 
 - Composition OpenGL → Vulkan (`FrameCompositor`) : à chaque `flipFrame`, la frame OpenGL est lue par `glReadPixels` dans un staging buffer mappé (`HOST_VISIBLE | HOST_COHERENT`), copiée (`vkCmdCopyBufferToImage`) dans une texture `R8G8B8A8_UNORM` (`DEVICE_LOCAL`), échantillonnée par un sampler linéaire (descriptor set `COMBINED_IMAGE_SAMPLER`) et affichée par un quad plein écran dans la swapchain.
