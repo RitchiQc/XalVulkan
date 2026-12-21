@@ -35,7 +35,7 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
 > Limites V4 :
 > - la surface Vulkan n'est implémentée que pour **Windows** (`VK_KHR_win32_surface`) ; sous Linux/macOS la swapchain est ignorée avec un message explicite, sans impact sur le jeu ;
 > - les modes qui présentent une image Vulkan (clear mauve, triangle, composition, upscale) recouvrent la fenêtre du jeu, qui partage le même HWND que le contexte OpenGL : ils sont désactivés par défaut (`XALVULKAN_DEMO`, `XALVULKAN_FRAME`, `XALVULKAN_COMPOSE` / `-Dxalvulkan.*`, plus `XALVULKAN_SCALE` pour le facteur) ; sans eux, la surface et la swapchain sont créées et journalisées mais rien n'est présenté ;
-> - la réduction interne (facteur < 1) ne dégrade pas encore le rendu Minecraft lui-même : `glReadPixels` lit toujours la pleine résolution, la baisse de résolution est donc une **démonstration de la chaîne** (l'image est visuellement adoucie) et non un gain de performance ; le vrai upscaler (FSR 3.1 / FSR 4.1.2) et la réduction effective du rendu du jeu restent à faire.
+> - **qualité de l'upscale (`XALVULKAN_SCALE` < 1, expérimental)** : à 0,5 l'image est très dégradée, surtout le texte du GUI (427×240 → 854×480) ; l'upscaler est **maison** (Lanczos2 anisotrope + netteté) et non le vrai EASU/RCAS de FidelityFX ; et comme `glReadPixels` lit toujours la pleine résolution, **aucun FPS n'est gagné** — c'est une démonstration de la chaîne, pas une optimisation. La composition à 1,0 (défaut) est pixel-perfect. Un upscale utile suppose de réduire réellement le rendu du jeu (V5) avec un vrai FSR.
 
 ## Validation en jeu
 

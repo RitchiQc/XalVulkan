@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- Avertissement explicite au démarrage quand `XALVULKAN_SCALE` < 1 : qualité dégradée (le jeu rend toujours en pleine résolution, aucun gain de FPS), conseil de rester à 0,75 minimum ou 1,0.
+- Documentation clarifiée : l'upscale < 1 est expérimental et n'est pas le vrai EASU/RCAS de FidelityFX.
+
 ## 0.11.0
 
 - Passe compute EASU (`EasuStage`) : image de sortie `STORAGE_BIT | SAMPLED_BIT`, layout compute (sampler source + storage image), pipeline compute (`local_size 16×16`, `shaderc_glsl_compute_shader`), dispatch `ceil(w/16) × ceil(h/16)`, barrières `COLOR_ATTACHMENT_OUTPUT → COMPUTE_SHADER` / `GENERAL → SHADER_READ_ONLY_OPTIMAL`.

@@ -90,7 +90,13 @@ public final class XalVulkan implements ClientModInitializer {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
             } else if (composeDemo()) {
                 activeMode = MODE_COMPOSE;
-                frameCompositor = FrameCompositor.create(context, swapchain, renderScale(), renderSharpen());
+                float renderScale = renderScale();
+                if (renderScale < 0.99f) {
+                    LOG.warn("Upscale expérimental x" + renderScale
+                            + " : qualité dégradée (le jeu rend toujours en pleine résolution, aucun gain de FPS)."
+                            + " Utiliser XALVULKAN_SCALE=0.75 au minimum, ou 1.0 pour une image intacte.");
+                }
+                frameCompositor = FrameCompositor.create(context, swapchain, renderScale, renderSharpen());
                 LOG.info("Rendu V3.2 : " + frameCompositor.describe());
                 LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
             } else if (frameDemo()) {
