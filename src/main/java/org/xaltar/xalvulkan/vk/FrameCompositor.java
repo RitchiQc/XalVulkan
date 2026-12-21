@@ -130,6 +130,37 @@ public final class FrameCompositor implements AutoCloseable {
             }
             """;
 
+    /**
+     * Netteté adaptative seule (type RCAS), appliquée après la passe compute
+     * EASU : la source est déjà en pleine résolution (1:1), seuls 5 taps suffisent.
+     */
+    static final String RCAS_FRAGMENT_SHADER = """
+            #version 450
+            layout(location = 0) in vec2 inUv;
+            layout(location = 0) out vec4 outColor;
+            layout(set = 0, binding = 0) uniform sampler2D frameTexture;
+            layout(push_constant) uniform Params {
+                vec2 sourceSize;
+                vec2 targetSize;
+                float sharpness;
+            } params;
+            void main() {
+                vec2 texel = 1.0 / params.sourceSize;
+                vec3 center = texture(frameTexture, inUv).rgb;
+                vec3 up = texture(frameTexture, inUv + vec2(0.0, -texel.y)).rgb;
+                vec3 down = texture(frameTexture, inUv + vec2(0.0, texel.y)).rgb;
+                vec3 left = texture(frameTexture, inUv + vec2(-texel.x, 0.0)).rgb;
+                vec3 right = texture(frameTexture, inUv + vec2(texel.x, 0.0)).rgb;
+                vec3 low = min(center, min(min(up, down), min(left, right)));
+                vec3 high = max(center, max(max(up, down), max(left, right)));
+                vec3 blur = (up + down + left + right) * 0.25;
+                float contrast = length(center - blur);
+                float amount = clamp(contrast * 4.0, 0.0, 1.0) * params.sharpness;
+                vec3 sharp = clamp(center + (center - blur) * amount, low, high);
+                outColor = vec4(clamp(sharp, 0.0, 1.0), 1.0);
+            }
+            """;
+
     private static final long NO_TIMEOUT = ~0L;
     private static final int BYTES_PER_PIXEL = 4;
 
@@ -213,7 +244,8 @@ public final class FrameCompositor implements AutoCloseable {
             long framebuffer,
             long renderPass,
             long pipeline,
-            long descriptorSet) {
+            long descriptorSet,
+            EasuStage easu) {
     }
 
     public static FrameCompositor create(VulkanContext context, Swapchain swapchain) {
@@ -258,11 +290,11 @@ public final class FrameCompositor implements AutoCloseable {
             descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
             writeDescriptorSet(device, descriptorSet, imageView, sampler, stack);
             pipelineLayout = createPipelineLayout(device, descriptorSetLayout, stack);
-            // Avec upscale, la passe d'affichage lit une cible déjà à l'endroit : UV directs + netteté adaptative.
+            // Avec upscale, la passe d'affichage lit une cible déjà à l'endroit : UV directs + RCAS.
             boolean upscale = scale < 0.99f;
             pipeline = createPipeline(device, renderPass, pipelineLayout,
                     upscale ? VERTEX_SHADER_DIRECT : VERTEX_SHADER,
-                    upscale ? UPSCALE_FRAGMENT_SHADER : FRAGMENT_SHADER,
+                    upscale ? RCAS_FRAGMENT_SHADER : FRAGMENT_SHADER,
                     stack);
             if (scale < 0.99f) {
                 scaled = createScaled(device, context, descriptorPool, descriptorSetLayout, pipelineLayout,
@@ -481,14 +513,17 @@ public final class FrameCompositor implements AutoCloseable {
     }
 
     private static long createDescriptorPool(VkDevice device, MemoryStack stack) {
-        VkDescriptorPoolSize.Buffer size = VkDescriptorPoolSize.calloc(1, stack);
-        size.get(0)
+        VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(2, stack);
+        sizes.get(0)
                 .type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                .descriptorCount(2);
+                .descriptorCount(4);
+        sizes.get(1)
+                .type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                .descriptorCount(1);
         VkDescriptorPoolCreateInfo info = VkDescriptorPoolCreateInfo.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
-                .maxSets(2)
-                .pPoolSizes(size);
+                .maxSets(4)
+                .pPoolSizes(sizes);
         LongBuffer out = stack.mallocLong(1);
         check(vkCreateDescriptorPool(device, info, null, out), "vkCreateDescriptorPool");
         return out.get(0);
@@ -641,7 +676,8 @@ public final class FrameCompositor implements AutoCloseable {
             uploadFrame(stack, commandBuffer);
             if (scaled != null) {
                 downscaleFrame(stack, commandBuffer);
-                drawFrame(stack, commandBuffer, index, scaled.descriptorSet(), true);
+                scaled.easu().record(stack, commandBuffer, sharpen);
+                drawFrame(stack, commandBuffer, index, scaled.easu().outputDescriptorSet(), true);
             } else {
                 drawFrame(stack, commandBuffer, index, descriptorSet, false);
             }
@@ -717,8 +753,9 @@ public final class FrameCompositor implements AutoCloseable {
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
                 stack.longs(set), null);
         if (upscale) {
+            // Entrée = image EASU pleine résolution (1:1) : netteté RCAS seulement.
             vkCmdPushConstants(commandBuffer, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                    stack.floats((float) scaled.width(), (float) scaled.height(),
+                    stack.floats((float) width, (float) height,
                             (float) width, (float) height, sharpen));
         }
         VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
@@ -812,7 +849,7 @@ public final class FrameCompositor implements AutoCloseable {
         }
         return base + ", upscale " + scaled.factor() + " (rendu interne "
                 + scaled.width() + "x" + scaled.height() + " → " + width + "x" + height
-                + ", netteté " + sharpen + ")";
+                + ", EASU compute + RCAS, netteté " + sharpen + ")";
     }
 
     @Override
@@ -912,11 +949,16 @@ public final class FrameCompositor implements AutoCloseable {
         long descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
         writeDescriptorSet(device, descriptorSet, view, sampler, stack);
         long pipeline = createPipeline(device, renderPass, pipelineLayout, VERTEX_SHADER, FRAGMENT_SHADER, stack);
+        EasuStage easu = EasuStage.create(context, sampler, view, scaledWidth, scaledHeight,
+                width, height, descriptorPool, descriptorSetLayout);
         return new Scaled(factor, scaledWidth, scaledHeight, image, memory, view, framebuffer,
-                renderPass, pipeline, descriptorSet);
+                renderPass, pipeline, descriptorSet, easu);
     }
 
     private static void destroyScaled(VkDevice device, Scaled scaled) {
+        if (scaled.easu() != null) {
+            scaled.easu().close();
+        }
         vkDestroyPipeline(device, scaled.pipeline(), null);
         vkDestroyFramebuffer(device, scaled.framebuffer(), null);
         vkDestroyImageView(device, scaled.view(), null);

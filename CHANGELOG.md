@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- Passe compute EASU (`EasuStage`) : image de sortie `STORAGE_BIT | SAMPLED_BIT`, layout compute (sampler source + storage image), pipeline compute (`local_size 16×16`, `shaderc_glsl_compute_shader`), dispatch `ceil(w/16) × ceil(h/16)`, barrières `COLOR_ATTACHMENT_OUTPUT → COMPUTE_SHADER` / `GENERAL → SHADER_READ_ONLY_OPTIMAL`.
+- Shader EASU-like : Lanczos2 4×4 avec anisotropie orientée par le gradient local ; passe graphique finale RCAS (`RCAS_FRAGMENT_SHADER`, 5 taps) ; pool de descripteurs 4 sets (4 `COMBINED_IMAGE_SAMPLER`, 1 `STORAGE_IMAGE`).
+- Correctif en cours de route : `VK_ERROR_OUT_OF_POOL_MEMORY` (pool à 3 descripteurs `COMBINED_IMAGE_SAMPLER` au lieu de 4).
+- Validé en jeu (1.21.11, RX 9070 XT) : `upscale 0.5 (… EASU compute + RCAS, netteté 0.8)`, 600 → 4200 frames composées, aucune erreur.
+
 ## 0.10.0
 
 - Gestion du redimensionnement de fenêtre (V4.3) : comparaison à chaque frame entre la taille du framebuffer GLFW (`glfwGetFramebufferSize`) et celle de la swapchain ; recréation complète (device idle → fermeture compositeur/swapchain → nouvelle swapchain → reconstruction du renderer actif).

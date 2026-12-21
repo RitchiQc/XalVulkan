@@ -27,4 +27,14 @@ class FrameCompositorShaderTest {
         assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("clamp("));
         assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("texture(frameTexture"));
     }
+
+    @Test
+    void rcasAndComputeShadersArePresent() {
+        assertTrue(FrameCompositor.RCAS_FRAGMENT_SHADER.startsWith("#version 450"));
+        assertTrue(FrameCompositor.RCAS_FRAGMENT_SHADER.contains("params.sharpness"));
+        assertTrue(EasuStage.COMPUTE_SHADER.startsWith("#version 450"));
+        assertTrue(EasuStage.COMPUTE_SHADER.contains("local_size_x = 16"));
+        assertTrue(EasuStage.COMPUTE_SHADER.contains("imageStore("));
+        assertTrue(EasuStage.COMPUTE_SHADER.contains("lanczos2("));
+    }
 }

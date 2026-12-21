@@ -7,7 +7,7 @@ Il s'appuie sur la bibliothèque maison [XalLib](https://github.com/RitchiQc/Xal
 
 Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2–26.3, par défaut en 26.4). XalVulkan couvre les versions antérieures (1.21.11 et 26.1.x), qui n'ont qu'OpenGL.
 
-## État actuel — V4 (chaîne d'upscaling en deux passes)
+## État actuel — V4.4 (passe compute EASU + RCAS)
 
 - Socle multi-version : 2 cibles Stonecutter (`1.21.11`, `26.1`), un jar par cible.
 - `fabric.mod.json` minimal : `fabricloader`, `minecraft`, `java` uniquement.
@@ -22,6 +22,11 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
 - **V4.1 — upscaler spatial avec netteté adaptative** : en mode upscale (échelle < 1), la passe d'affichage utilise le fragment shader `UPSCALE_FRAGMENT_SHADER` : 5 taps (centre + 4 voisins à ±1 texel source), contraste local `|centre − flou|`, renforcement borné entre le min et le max des 5 taps (principe RCAS, sans halos). Les tailles source et cible sont transmises par push constant (stage fragment). C'est l'implémentation maison ; le vrai FidelityFX (FSR 3.1 EASU+RCAS puis FSR 4.1.2) reste à brancher sur ce même point d'insertion.
 - **V4.2 — upscale bicubique + netteté paramétrable** : le centre est échantillonné en **bicubique Catmull-Rom (16 taps**, poids séparables `cubicWeights`), puis netteté adaptative bornée min/max avec une force réglable (`XALVULKAN_SHARPEN` / `-Dxalvulkan.sharpen`, 0 à 1, défaut 0,5) transmise dans la push constant (20 octets : `sourceSize`, `targetSize`, `sharpness`).
   - État de l'intégration FidelityFX : le portage GLSL public (`agyild/FSR.glsl`, base AMD MIT) est passé en **compute shaders 64 threads** (tuiles 16×16) et le SDK FidelityFX demande sa chaîne native + shaders SPIR-V précompilés ; l'intégration du vrai EASU/RCAS (puis FSR 3.1/4.1.2) nécessitera une passe compute (V4.3).
+- **V4.4 — passe compute EASU + RCAS** (`EasuStage`) : en mode upscale, la chaîne devient *downscale (graphique) → **EASU compute** → RCAS (graphique) → swapchain*.
+  - `EasuStage` : image de sortie pleine résolution `R8G8B8A8_UNORM` (`STORAGE_BIT | SAMPLED_BIT`, `DEVICE_LOCAL`), layout compute (binding 0 = `COMBINED_IMAGE_SAMPLER` source réduite, binding 1 = `STORAGE_IMAGE` destination), push constant 20 octets (stage compute), **pipeline compute** (shader GLSL `local_size 16×16`), dispatch `ceil(w/16) × ceil(h/16)`.
+  - Shader EASU-like : filtre **Lanczos2 4×4** pondéré avec **anisotropie orientée par le gradient local** (support allongé le long de la tangente au contour, resserré en travers) — approche « edge-adaptive » inspirée d'EASU, écrite maison.
+  - Synchronisation : barrière mémoire `COLOR_ATTACHMENT_OUTPUT → COMPUTE_SHADER`, transition `UNDEFINED → GENERAL`, `vkCmdDispatch`, transition `GENERAL → SHADER_READ_ONLY_OPTIMAL`, puis passe graphique finale **RCAS** (`RCAS_FRAGMENT_SHADER`, 5 taps, non linéaire) vers la swapchain.
+  - Pool de descripteurs : 4 sets (`COMBINED_IMAGE_SAMPLER` ×4, `STORAGE_IMAGE` ×1).
 - **V4.3 — redimensionnement de fenêtre** : à chaque frame, la taille du framebuffer GLFW est comparée à celle de la swapchain ; en cas de changement, le device attend l'inactivité (`VulkanContext.waitIdle()`), le compositeur et la swapchain sont fermés puis recréés à la nouvelle taille (et le renderer actif reconstruit : compositeur ou triangle). Un test automatique (`-Dxalvulkan.resizeTest=true` / `XALVULKAN_RESIZETEST=true`) redimensionne la fenêtre à 1024×600 à la frame 300.
 - **`ExtensionCatalog`** : extensions suivies (`VK_KHR_surface`, `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`, `VK_EXT_hdr_metadata`, `VK_EXT_debug_utils`…), classées par rôle et par portée (instance/device).
 - **`ProbeReport`** : résultat de la sonde, formatable (`chargeur Vulkan 1.4.359`, par adaptateur `[x] / [ ]` pour chaque extension suivie).
@@ -96,6 +101,18 @@ Upscaling V4 (`XALVULKAN_COMPOSE=true` + `XALVULKAN_SCALE=0.5`) :
 
 La frame passe par une cible interne 427×240 puis est agrandie en 854×480 : l'image est visuellement adoucie, ce qui valide la chaîne réduction + reconstruction (structure d'un FSR spatial).
 
+Passe compute EASU + RCAS V4.4 (`XALVULKAN_COMPOSE=true`, `XALVULKAN_SCALE=0.5`, `XALVULKAN_SHARPEN=0.8`) :
+
+```
+[XalVulkan] Rendu V3.2 : compositeur 854x480, …, upscale 0.5 (rendu interne 427x240 → 854x480, EASU compute + RCAS, netteté 0.8)
+[XalVulkan] Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)
+[XalVulkan] Rendu V3.2 : 600 frames composées (OpenGL → Vulkan)
+…
+[XalVulkan] Rendu V3.2 : 4200 frames composées (OpenGL → Vulkan)
+```
+
+L'upscale se fait désormais en compute (Lanczos2 anisotrope orienté contours) puis la netteté adaptative en graphique.
+
 Notes :
 
 - Les extensions de **surface** (`VK_KHR_surface`, `VK_KHR_win32_surface`…) et `VK_EXT_debug_utils` sont des extensions **d'instance** (`vkEnumerateInstanceExtensionProperties`) ; `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`… sont des extensions **de device**.
@@ -115,7 +132,8 @@ Notes :
 | **V4** | Chaîne d'upscaling en deux passes : cible interne réduite (`XALVULKAN_SCALE`) puis upscale plein écran (fait) |
 | **V4.2** | Upscale bicubique Catmull-Rom (16 taps) + netteté adaptative paramétrable (`XALVULKAN_SHARPEN`) (fait) |
 | **V4.3** | Redimensionnement de fenêtre : recréation swapchain + compositeur (fait) |
-| V4.4 | Vrai EASU/RCAS de FidelityFX (passe compute, licence MIT) puis FSR 3.1 / FSR 4.1.2 |
+| **V4.4** | Passe compute EASU (Lanczos2 anisotrope) + RCAS graphique (fait) |
+| V4.5 | Portage du vrai EASU/RCAS de FidelityFX (MIT) puis FSR 3.1 / FSR 4.1.2 |
 | V5 | Couche GL → VK complète (remplacement progressif du rendu OpenGL) et réduction effective du rendu du jeu |
 | Ensuite | Compatibilité Sodium 0.8/0.9, shim OpenGL, latence (Anti-Lag 2 / Reflex), upscaling FSR |
 
@@ -141,6 +159,7 @@ Notes :
 - `src/main/java/org/xaltar/xalvulkan/vk/Swapchain.java` : swapchain, images, sémaphores, fence, `clearAndPresent()`.
 - `src/main/java/org/xaltar/xalvulkan/vk/ShaderCompiler.java` : compilation GLSL → SPIR-V via shaderc.
 - `src/main/java/org/xaltar/xalvulkan/vk/TriangleRenderer.java` : render pass, framebuffers, pipeline graphique, `renderAndPresent()`.
-- `src/main/java/org/xaltar/xalvulkan/vk/FrameCompositor.java` : capture `glReadPixels`, staging buffer, texture Vulkan, descripteur, quad plein écran, `captureAndPresent()`.
+- `src/main/java/org/xaltar/xalvulkan/vk/FrameCompositor.java` : capture `glReadPixels`, staging buffer, texture Vulkan, descripteur, passe graphique (RCAS), `captureAndPresent()`.
+- `src/main/java/org/xaltar/xalvulkan/vk/EasuStage.java` : passe compute EASU (image storage, pipeline compute, glossaire des barrières).
 - `src/main/java/org/xaltar/xalvulkan/vk/AdapterChoice.java`, `SwapchainChoice.java` : logique pure de sélection.
 - `src/test/java/org/xaltar/xalvulkan/` : tests JUnit 5 de la logique pure (17 tests/cible).
