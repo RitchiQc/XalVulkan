@@ -86,10 +86,36 @@ public final class FrameCompositor implements AutoCloseable {
             layout(push_constant) uniform Params {
                 vec2 sourceSize;
                 vec2 targetSize;
+                float sharpness;
             } params;
+            vec4 cubicWeights(float t) {
+                float t2 = t * t;
+                float t3 = t2 * t;
+                return vec4(
+                    -0.5 * t3 + t2 - 0.5 * t,
+                    1.5 * t3 - 2.5 * t2 + 1.0,
+                    -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+                    0.5 * t3 - 0.5 * t2);
+            }
+            vec3 bicubicSample(vec2 uv) {
+                vec2 texel = 1.0 / params.sourceSize;
+                vec2 pos = uv * params.sourceSize - 0.5;
+                vec2 base = floor(pos);
+                vec2 f = pos - base;
+                vec4 wx = cubicWeights(f.x);
+                vec4 wy = cubicWeights(f.y);
+                vec3 sum = vec3(0.0);
+                for (int y = 0; y < 4; y++) {
+                    for (int x = 0; x < 4; x++) {
+                        vec2 tap = (base + vec2(float(x - 1), float(y - 1)) + 0.5) * texel;
+                        sum += texture(frameTexture, tap).rgb * wx[x] * wy[y];
+                    }
+                }
+                return sum;
+            }
             void main() {
                 vec2 texel = 1.0 / params.sourceSize;
-                vec3 center = texture(frameTexture, inUv).rgb;
+                vec3 center = bicubicSample(inUv);
                 vec3 up = texture(frameTexture, inUv + vec2(0.0, -texel.y)).rgb;
                 vec3 down = texture(frameTexture, inUv + vec2(0.0, texel.y)).rgb;
                 vec3 left = texture(frameTexture, inUv + vec2(-texel.x, 0.0)).rgb;
@@ -98,9 +124,9 @@ public final class FrameCompositor implements AutoCloseable {
                 vec3 high = max(center, max(max(up, down), max(left, right)));
                 vec3 blur = (up + down + left + right) * 0.25;
                 float contrast = length(center - blur);
-                float amount = clamp(contrast * 4.0, 0.0, 0.8);
+                float amount = clamp(contrast * 4.0, 0.0, 1.0) * params.sharpness;
                 vec3 sharp = clamp(center + (center - blur) * amount, low, high);
-                outColor = vec4(sharp, 1.0);
+                outColor = vec4(clamp(sharp, 0.0, 1.0), 1.0);
             }
             """;
 
@@ -126,6 +152,7 @@ public final class FrameCompositor implements AutoCloseable {
     private final long descriptorSet;
     private final long pipelineLayout;
     private final long pipeline;
+    private final float sharpen;
     private final Scaled scaled;
     private boolean closed;
 
@@ -147,6 +174,7 @@ public final class FrameCompositor implements AutoCloseable {
             long descriptorSet,
             long pipelineLayout,
             long pipeline,
+            float sharpen,
             Scaled scaled) {
         this.context = context;
         this.swapchain = swapchain;
@@ -167,6 +195,7 @@ public final class FrameCompositor implements AutoCloseable {
         this.descriptorSet = descriptorSet;
         this.pipelineLayout = pipelineLayout;
         this.pipeline = pipeline;
+        this.sharpen = sharpen;
         this.scaled = scaled;
     }
 
@@ -188,10 +217,14 @@ public final class FrameCompositor implements AutoCloseable {
     }
 
     public static FrameCompositor create(VulkanContext context, Swapchain swapchain) {
-        return create(context, swapchain, 1.0f);
+        return create(context, swapchain, 1.0f, 0.5f);
     }
 
     public static FrameCompositor create(VulkanContext context, Swapchain swapchain, float scale) {
+        return create(context, swapchain, scale, 0.5f);
+    }
+
+    public static FrameCompositor create(VulkanContext context, Swapchain swapchain, float scale, float sharpen) {
         VkDevice device = context.device();
         int width = swapchain.width();
         int height = swapchain.height();
@@ -238,7 +271,7 @@ public final class FrameCompositor implements AutoCloseable {
             return new FrameCompositor(context, swapchain, renderPass, swapchainViews, framebuffers,
                     image, imageMemory, imageView, sampler,
                     staging.buffer(), staging.memory(), staging.view(),
-                    descriptorSetLayout, descriptorPool, descriptorSet, pipelineLayout, pipeline, scaled);
+                    descriptorSetLayout, descriptorPool, descriptorSet, pipelineLayout, pipeline, sharpen, scaled);
         } catch (Throwable error) {
             if (scaled != null) {
                 destroyScaled(device, scaled);
@@ -494,7 +527,7 @@ public final class FrameCompositor implements AutoCloseable {
         pushConstant.get(0)
                 .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT)
                 .offset(0)
-                .size(16);
+                .size(20);
         VkPipelineLayoutCreateInfo info = VkPipelineLayoutCreateInfo.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
                 .pSetLayouts(stack.longs(descriptorSetLayout))
@@ -685,7 +718,8 @@ public final class FrameCompositor implements AutoCloseable {
                 stack.longs(set), null);
         if (upscale) {
             vkCmdPushConstants(commandBuffer, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                    stack.floats((float) scaled.width(), (float) scaled.height(), (float) width, (float) height));
+                    stack.floats((float) scaled.width(), (float) scaled.height(),
+                            (float) width, (float) height, sharpen));
         }
         VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
         viewport.get(0)
@@ -777,7 +811,8 @@ public final class FrameCompositor implements AutoCloseable {
             return base;
         }
         return base + ", upscale " + scaled.factor() + " (rendu interne "
-                + scaled.width() + "x" + scaled.height() + " → " + width + "x" + height + ")";
+                + scaled.width() + "x" + scaled.height() + " → " + width + "x" + height
+                + ", netteté " + sharpen + ")";
     }
 
     @Override

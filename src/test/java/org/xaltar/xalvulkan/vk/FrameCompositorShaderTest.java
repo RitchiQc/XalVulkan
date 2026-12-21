@@ -21,6 +21,9 @@ class FrameCompositorShaderTest {
         assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.startsWith("#version 450"));
         assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("layout(push_constant)"));
         assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("params.sourceSize"));
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("params.sharpness"));
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("cubicWeights("));
+        assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("bicubicSample("));
         assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("clamp("));
         assertTrue(FrameCompositor.UPSCALE_FRAGMENT_SHADER.contains("texture(frameTexture"));
     }

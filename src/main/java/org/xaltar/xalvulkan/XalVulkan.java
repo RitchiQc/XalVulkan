@@ -78,7 +78,7 @@ public final class XalVulkan implements ClientModInitializer {
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
             } else if (composeDemo()) {
-                frameCompositor = FrameCompositor.create(context, swapchain, renderScale());
+                frameCompositor = FrameCompositor.create(context, swapchain, renderScale(), renderSharpen());
                 LOG.info("Rendu V3.2 : " + frameCompositor.describe());
                 LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
             } else if (frameDemo()) {
@@ -133,6 +133,22 @@ public final class XalVulkan implements ClientModInitializer {
             return Math.max(0.25f, Math.min(1.0f, Float.parseFloat(value.trim())));
         } catch (NumberFormatException error) {
             return 1.0f;
+        }
+    }
+
+    /** Force de la netteté adaptative (0 à 1, défaut 0,5) appliquée en mode upscale. */
+    private static float renderSharpen() {
+        String value = System.getProperty("xalvulkan.sharpen");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_SHARPEN");
+        }
+        if (value == null || value.isBlank()) {
+            return 0.5f;
+        }
+        try {
+            return Math.max(0.0f, Math.min(1.0f, Float.parseFloat(value.trim())));
+        } catch (NumberFormatException error) {
+            return 0.5f;
         }
     }
 

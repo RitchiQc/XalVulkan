@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- Upscale bicubique Catmull-Rom (16 taps, poids séparables) pour la passe d'affichage en mode upscale, suivi de la netteté adaptative bornée min/max.
+- Force de netteté paramétrable : `XALVULKAN_SHARPEN` / `-Dxalvulkan.sharpen` (0 à 1, défaut 0,5), transmise dans la push constant (20 octets : `sourceSize`, `targetSize`, `sharpness`).
+- Shaders compilés par `shaderc` validés en jeu (1.21.11, RX 9070 XT) : `upscale 0.5 (rendu interne 427x240 → 854x480, netteté 0.8)`, 600 / 1200 frames composées, aucune erreur.
+- État FidelityFX documenté (portage public passé en compute shaders ; SDK natif à intégrer en V4.3).
+
 ## 0.8.0
 
 - Upscaler spatial avec netteté adaptative (V4.1) : en mode upscale, la passe d'affichage utilise `UPSCALE_FRAGMENT_SHADER` (5 taps, contraste local, renforcement borné min/max type RCAS) au lieu du bilinéaire simple.
