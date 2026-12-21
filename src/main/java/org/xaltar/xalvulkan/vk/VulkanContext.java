@@ -103,6 +103,11 @@ public final class VulkanContext implements AutoCloseable {
         return instanceExtensions;
     }
 
+    /** Attend que la file graphique ait terminé (avant destruction/recréation de ressources). */
+    public void waitIdle() {
+        vkDeviceWaitIdle(device);
+    }
+
     public String describe() {
         return adapter.name()
                 + " (" + adapter.deviceType() + ", Vulkan " + ProbeReport.formatVersion(adapter.apiVersion()) + ")"

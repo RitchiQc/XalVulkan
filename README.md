@@ -22,6 +22,7 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
 - **V4.1 — upscaler spatial avec netteté adaptative** : en mode upscale (échelle < 1), la passe d'affichage utilise le fragment shader `UPSCALE_FRAGMENT_SHADER` : 5 taps (centre + 4 voisins à ±1 texel source), contraste local `|centre − flou|`, renforcement borné entre le min et le max des 5 taps (principe RCAS, sans halos). Les tailles source et cible sont transmises par push constant (stage fragment). C'est l'implémentation maison ; le vrai FidelityFX (FSR 3.1 EASU+RCAS puis FSR 4.1.2) reste à brancher sur ce même point d'insertion.
 - **V4.2 — upscale bicubique + netteté paramétrable** : le centre est échantillonné en **bicubique Catmull-Rom (16 taps**, poids séparables `cubicWeights`), puis netteté adaptative bornée min/max avec une force réglable (`XALVULKAN_SHARPEN` / `-Dxalvulkan.sharpen`, 0 à 1, défaut 0,5) transmise dans la push constant (20 octets : `sourceSize`, `targetSize`, `sharpness`).
   - État de l'intégration FidelityFX : le portage GLSL public (`agyild/FSR.glsl`, base AMD MIT) est passé en **compute shaders 64 threads** (tuiles 16×16) et le SDK FidelityFX demande sa chaîne native + shaders SPIR-V précompilés ; l'intégration du vrai EASU/RCAS (puis FSR 3.1/4.1.2) nécessitera une passe compute (V4.3).
+- **V4.3 — redimensionnement de fenêtre** : à chaque frame, la taille du framebuffer GLFW est comparée à celle de la swapchain ; en cas de changement, le device attend l'inactivité (`VulkanContext.waitIdle()`), le compositeur et la swapchain sont fermés puis recréés à la nouvelle taille (et le renderer actif reconstruit : compositeur ou triangle). Un test automatique (`-Dxalvulkan.resizeTest=true` / `XALVULKAN_RESIZETEST=true`) redimensionne la fenêtre à 1024×600 à la frame 300.
 - **`ExtensionCatalog`** : extensions suivies (`VK_KHR_surface`, `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`, `VK_EXT_hdr_metadata`, `VK_EXT_debug_utils`…), classées par rôle et par portée (instance/device).
 - **`ProbeReport`** : résultat de la sonde, formatable (`chargeur Vulkan 1.4.359`, par adaptateur `[x] / [ ]` pour chaque extension suivie).
 - Journal : `[XalVulkan] ...` via XalLib → SLF4J.
@@ -113,7 +114,8 @@ Notes :
 | **V3.2** | Composition OpenGL → Vulkan : frame du jeu lue (`glReadPixels`), copiée en texture Vulkan, affichée en plein écran (fait) |
 | **V4** | Chaîne d'upscaling en deux passes : cible interne réduite (`XALVULKAN_SCALE`) puis upscale plein écran (fait) |
 | **V4.2** | Upscale bicubique Catmull-Rom (16 taps) + netteté adaptative paramétrable (`XALVULKAN_SHARPEN`) (fait) |
-| V4.3 | Vrai EASU/RCAS de FidelityFX (passe compute, licence MIT) puis FSR 3.1 / FSR 4.1.2 |
+| **V4.3** | Redimensionnement de fenêtre : recréation swapchain + compositeur (fait) |
+| V4.4 | Vrai EASU/RCAS de FidelityFX (passe compute, licence MIT) puis FSR 3.1 / FSR 4.1.2 |
 | V5 | Couche GL → VK complète (remplacement progressif du rendu OpenGL) et réduction effective du rendu du jeu |
 | Ensuite | Compatibilité Sodium 0.8/0.9, shim OpenGL, latence (Anti-Lag 2 / Reflex), upscaling FSR |
 

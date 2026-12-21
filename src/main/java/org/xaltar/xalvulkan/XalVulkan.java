@@ -2,6 +2,8 @@ package org.xaltar.xalvulkan;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.system.MemoryStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xaltar.xallib.log.LogRecord;
@@ -13,6 +15,10 @@ import org.xaltar.xalvulkan.vk.Swapchain;
 import org.xaltar.xalvulkan.vk.TriangleRenderer;
 import org.xaltar.xalvulkan.vk.VkSurface;
 import org.xaltar.xalvulkan.vk.VulkanContext;
+
+import java.nio.IntBuffer;
+
+import static org.lwjgl.system.MemoryStack.stackPush;
 
 /**
  * Point d'entrée client de XalVulkan.
@@ -32,6 +38,10 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile Swapchain swapchain;
     private static volatile TriangleRenderer triangleRenderer;
     private static volatile FrameCompositor frameCompositor;
+    private static volatile long windowHandle;
+    private static volatile String activeMode = "";
+    private static final String MODE_COMPOSE = "compose";
+    private static final String MODE_FRAME = "frame";
     private static volatile long frameStartNanos;
     private static volatile long frameCount;
     private static volatile boolean tickHandled;
@@ -65,6 +75,7 @@ public final class XalVulkan implements ClientModInitializer {
     /** Appelé au premier tick (la fenêtre GLFW existe) : surface, swapchain et présentation. */
     public static void onFirstTick(long glfwWindow) {
         tickHandled = true;
+        windowHandle = glfwWindow;
         if (context == null) {
             LOG.warn("Swapchain V2 ignorée : aucun contexte Vulkan");
             return;
@@ -78,10 +89,12 @@ public final class XalVulkan implements ClientModInitializer {
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
             } else if (composeDemo()) {
+                activeMode = MODE_COMPOSE;
                 frameCompositor = FrameCompositor.create(context, swapchain, renderScale(), renderSharpen());
                 LOG.info("Rendu V3.2 : " + frameCompositor.describe());
                 LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
             } else if (frameDemo()) {
+                activeMode = MODE_FRAME;
                 triangleRenderer = TriangleRenderer.create(context, swapchain);
                 frameStartNanos = System.nanoTime();
                 LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
@@ -166,6 +179,7 @@ public final class XalVulkan implements ClientModInitializer {
      * frame a été présentée (le flip GL est alors annulé).
      */
     public static boolean presentFrame() {
+        maybeResize();
         FrameCompositor compositor = frameCompositor;
         if (compositor != null) {
             try {
@@ -198,6 +212,76 @@ public final class XalVulkan implements ClientModInitializer {
             triangleRenderer = null;
             return false;
         }
+    }
+
+    /** Détecte un changement de taille de fenêtre et recrée swapchain + renderer. */
+    private static void maybeResize() {
+        long window = windowHandle;
+        if (window == 0L) {
+            return;
+        }
+        try {
+            if (resizeTest() && frameCount == 300) {
+                LOG.info("Test de redimensionnement : 1024x600");
+                GLFW.glfwSetWindowSize(window, 1024, 600);
+            }
+            Swapchain current = swapchain;
+            if (current == null) {
+                return;
+            }
+            try (MemoryStack stack = stackPush()) {
+                IntBuffer width = stack.mallocInt(1);
+                IntBuffer height = stack.mallocInt(1);
+                GLFW.glfwGetFramebufferSize(window, width, height);
+                int framebufferWidth = width.get(0);
+                int framebufferHeight = height.get(0);
+                if (framebufferWidth > 0 && framebufferHeight > 0
+                        && (framebufferWidth != current.width() || framebufferHeight != current.height())) {
+                    recreateForSize(framebufferWidth, framebufferHeight);
+                }
+            }
+        } catch (Throwable error) {
+            LOG.warn("Redimensionnement : " + describe(error));
+        }
+    }
+
+    private static void recreateForSize(int width, int height) {
+        VulkanContext currentContext = context;
+        if (currentContext == null) {
+            return;
+        }
+        String mode = activeMode;
+        try {
+            currentContext.waitIdle();
+            if (frameCompositor != null) {
+                frameCompositor.close();
+                frameCompositor = null;
+            }
+            if (triangleRenderer != null) {
+                triangleRenderer.close();
+                triangleRenderer = null;
+            }
+            if (swapchain != null) {
+                swapchain.close();
+                swapchain = null;
+            }
+            swapchain = Swapchain.create(currentContext, surface);
+            LOG.info("Redimensionnement : " + width + "x" + height + " → swapchain "
+                    + swapchain.width() + "x" + swapchain.height());
+            if (MODE_COMPOSE.equals(mode)) {
+                frameCompositor = FrameCompositor.create(currentContext, swapchain, renderScale(), renderSharpen());
+                LOG.info("Rendu V3.2 : " + frameCompositor.describe());
+            } else if (MODE_FRAME.equals(mode)) {
+                triangleRenderer = TriangleRenderer.create(currentContext, swapchain);
+                LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
+            }
+        } catch (Throwable error) {
+            LOG.warn("Redimensionnement impossible : " + describe(error));
+        }
+    }
+
+    private static boolean resizeTest() {
+        return flag("xalvulkan.resizeTest", "XALVULKAN_RESIZETEST");
     }
 
     private static String describe(Throwable error) {

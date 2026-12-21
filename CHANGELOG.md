@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- Gestion du redimensionnement de fenêtre (V4.3) : comparaison à chaque frame entre la taille du framebuffer GLFW (`glfwGetFramebufferSize`) et celle de la swapchain ; recréation complète (device idle → fermeture compositeur/swapchain → nouvelle swapchain → reconstruction du renderer actif).
+- `VulkanContext.waitIdle()` ; mode de rendu mémorisé (`compose`/`frame`) pour la reconstruction.
+- Test automatique de redimensionnement (`XALVULKAN_RESIZETEST=true`) : passage à 1024×600 à la frame 300.
+- Validé en jeu (1.21.11, RX 9070 XT) : `Redimensionnement : 1024x600 → swapchain 1024x600`, `compositeur 1024x600 … upscale 0.5 (512x300 → 1024x600, netteté 0.5)`, 600 / 1200 frames composées, aucune erreur.
+
 ## 0.9.0
 
 - Upscale bicubique Catmull-Rom (16 taps, poids séparables) pour la passe d'affichage en mode upscale, suivi de la netteté adaptative bornée min/max.
