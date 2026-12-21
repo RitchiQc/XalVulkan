@@ -25,6 +25,9 @@ public final class TriangleRenderer implements AutoCloseable {
     static final String VERTEX_SHADER = """
             #version 450
             layout(location = 0) out vec3 outColor;
+            layout(push_constant) uniform Push {
+                float time;
+            } push;
             void main() {
                 vec2 vertices[3] = vec2[](
                     vec2(0.0, 0.7),
@@ -34,7 +37,11 @@ public final class TriangleRenderer implements AutoCloseable {
                     vec3(0.545, 0.361, 0.965),
                     vec3(1.0, 0.55, 0.2),
                     vec3(0.2, 0.85, 0.6));
-                gl_Position = vec4(vertices[gl_VertexIndex], 0.0, 1.0);
+                float angle = push.time * 0.8;
+                float c = cos(angle);
+                float s = sin(angle);
+                vec2 p = vertices[gl_VertexIndex];
+                gl_Position = vec4(p.x * c - p.y * s, p.x * s + p.y * c, 0.0, 1.0);
                 outColor = colors[gl_VertexIndex];
             }
             """;
@@ -178,8 +185,14 @@ public final class TriangleRenderer implements AutoCloseable {
     }
 
     private static long createPipelineLayout(VkDevice device, MemoryStack stack) {
+        VkPushConstantRange.Buffer pushConstant = VkPushConstantRange.calloc(1, stack);
+        pushConstant.get(0)
+                .stageFlags(VK_SHADER_STAGE_VERTEX_BIT)
+                .offset(0)
+                .size(4);
         VkPipelineLayoutCreateInfo info = VkPipelineLayoutCreateInfo.calloc(stack)
-                .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+                .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
+                .pPushConstantRanges(pushConstant);
         LongBuffer out = stack.mallocLong(1);
         check(vkCreatePipelineLayout(device, info, null, out), "vkCreatePipelineLayout");
         return out.get(0);
@@ -276,8 +289,8 @@ public final class TriangleRenderer implements AutoCloseable {
         }
     }
 
-    /** Rend un triangle dégradé dans l'image acquise puis la présente. */
-    public String renderAndPresent() {
+    /** Rend un triangle dégradé (rotation lente selon {@code time}) dans l'image acquise puis la présente. */
+    public String renderAndPresent(float time) {
         VkDevice device = context.device();
         VkQueue queue = context.graphicsQueue();
         VkCommandBuffer commandBuffer = context.commandBuffer();
@@ -309,6 +322,7 @@ public final class TriangleRenderer implements AutoCloseable {
             vkCmdBeginRenderPass(commandBuffer, renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 
             vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            vkCmdPushConstants(commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, stack.floats(time));
             VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
             viewport.get(0)
                     .x(0.0f)

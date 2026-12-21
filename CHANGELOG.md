@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Boucle de présentation V3.1 : mixin `FlipFrameMixin` sur `RenderSystem.flipFrame` (deux signatures selon la cible, via Stonecutter `//? if <26.1` : `flipFrame(Window, TracyFrameCapture)` en 1.21.11 et `flipFrame(TracyFrameCapture)` en 26.1) ; quand le rendu Vulkan est actif, `XalVulkan.presentFrame()` présente la frame Vulkan et le flip OpenGL est annulé.
+- `TriangleRenderer` : push constant `time` (rotation lente du triangle), `renderAndPresent(float time)`.
+- Compteur de frames journalisé toutes les 600 frames ; en cas d'erreur le rendu Vulkan est désactivé et OpenGL reprend la main.
+- Validé en jeu (1.21.11, RX 9070 XT) : `Rendu V3.1 : boucle de présentation active (flipFrame intercepté)` puis 600 / 1200 / 1800 frames présentées (~60 fps), aucune erreur.
+
 ## 0.4.0
 
 - Premier rendu Vulkan (`ShaderCompiler`, `TriangleRenderer`) : shaders GLSL 450 compilés en SPIR-V à l'exécution via `lwjgl-shaderc` (implémentation et natives embarquées en Jar-in-Jar), render pass (attachement couleur `PRESENT_SRC_KHR`), image views, framebuffers, pipeline layout, pipeline graphique (vertex input vide, `TRIANGLE_LIST`, viewport/scissor dynamiques, cull et blend désactivés).

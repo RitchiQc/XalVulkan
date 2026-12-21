@@ -3,7 +3,8 @@
   "package": "org.xaltar.xalvulkan.mixin",
   "compatibilityLevel": "${mixin_compat}",
   "client": [
-    "MinecraftMixin"
+    "MinecraftMixin",
+    "FlipFrameMixin"
   ],
   "injectors": {
     "defaultRequire": 1

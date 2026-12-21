@@ -29,6 +29,9 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile VulkanContext context;
     private static volatile VkSurface surface;
     private static volatile Swapchain swapchain;
+    private static volatile TriangleRenderer triangleRenderer;
+    private static volatile long frameStartNanos;
+    private static volatile long frameCount;
     private static volatile boolean tickHandled;
 
     @Override
@@ -73,10 +76,10 @@ public final class XalVulkan implements ClientModInitializer {
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
             } else if (frameDemo()) {
-                try (TriangleRenderer renderer = TriangleRenderer.create(context, swapchain)) {
-                    LOG.info("Rendu V3 : " + renderer.describe());
-                    LOG.info("Rendu V3 : " + renderer.renderAndPresent());
-                }
+                triangleRenderer = TriangleRenderer.create(context, swapchain);
+                frameStartNanos = System.nanoTime();
+                LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
+                LOG.info("Rendu V3.1 : boucle de présentation active (flipFrame intercepté)");
             } else {
                 LOG.info("Swapchain V2 : présentation de démonstration désactivée "
                         + "(-Dxalvulkan.demoSwapchain=true pour la vider, "
@@ -107,6 +110,31 @@ public final class XalVulkan implements ClientModInitializer {
             value = System.getenv(environment);
         }
         return value != null && Boolean.parseBoolean(value);
+    }
+
+    /**
+     * Appelée à chaque fin de frame du jeu (mixins sur `flipFrame`) : présente
+     * la frame Vulkan à la place du flip OpenGL. Retourne {@code true} si la
+     * frame a été présentée (le flip GL est alors annulé).
+     */
+    public static boolean presentFrame() {
+        TriangleRenderer renderer = triangleRenderer;
+        if (renderer == null) {
+            return false;
+        }
+        try {
+            float seconds = (System.nanoTime() - frameStartNanos) / 1_000_000_000.0f;
+            renderer.renderAndPresent(seconds);
+            long count = ++frameCount;
+            if (count % 600 == 0) {
+                LOG.info("Rendu V3.1 : " + count + " frames Vulkan présentées");
+            }
+            return true;
+        } catch (Throwable error) {
+            LOG.warn("Rendu V3.1 interrompu : " + describe(error));
+            triangleRenderer = null;
+            return false;
+        }
     }
 
     private static String describe(Throwable error) {
