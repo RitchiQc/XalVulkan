@@ -1,0 +1,19 @@
+mod.name = "XalVulkan"
+mod.id = "xalvulkan"
+mod.version = "0.1.0"
+mod.group = "org.xaltar"
+
+deps.fabric_loader = "0.20.1"
+deps.xallib = "0.1.0"
+
+["1.21.11"]
+mod.mc_compat = "1.21.11"
+mod.mc_releases = ["1.21.11"]
+deps.java = "21"
+deps.lwjgl = "3.3.3"
+
+["26.1"]
+mod.mc_compat = "~26.1"
+mod.mc_releases = ["26.1", "26.1.1", "26.1.2"]
+deps.java = "25"
+deps.lwjgl = "3.4.1"
