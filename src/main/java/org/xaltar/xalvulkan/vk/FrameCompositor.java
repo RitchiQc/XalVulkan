@@ -39,6 +39,29 @@ public final class FrameCompositor implements AutoCloseable {
             }
             """;
 
+    /**
+     * Variante sans inversion verticale, pour la passe d'affichage quand la
+     * source est déjà une cible Vulkan à l'endroit (upscaling V4 : la passe de
+     * réduction lit l'image OpenGL avec {@link #VERTEX_SHADER}, la passe
+     * d'agrandissement lit la cible réduite avec ce shader).
+     */
+    static final String VERTEX_SHADER_DIRECT = """
+            #version 450
+            layout(location = 0) out vec2 outUv;
+            void main() {
+                vec2 positions[3] = vec2[](
+                    vec2(-1.0, -1.0),
+                    vec2(3.0, -1.0),
+                    vec2(-1.0, 3.0));
+                vec2 uvs[3] = vec2[](
+                    vec2(0.0, 0.0),
+                    vec2(2.0, 0.0),
+                    vec2(0.0, 2.0));
+                gl_Position = vec4(positions[gl_VertexIndex], 0.0, 1.0);
+                outUv = uvs[gl_VertexIndex];
+            }
+            """;
+
     static final String FRAGMENT_SHADER = """
             #version 450
             layout(location = 0) in vec2 inUv;
@@ -170,7 +193,9 @@ public final class FrameCompositor implements AutoCloseable {
             descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
             writeDescriptorSet(device, descriptorSet, imageView, sampler, stack);
             pipelineLayout = createPipelineLayout(device, descriptorSetLayout, stack);
-            pipeline = createPipeline(device, renderPass, pipelineLayout, stack);
+            // Avec upscale, la passe d'affichage lit une cible déjà à l'endroit : UV directs.
+            pipeline = createPipeline(device, renderPass, pipelineLayout,
+                    scale < 0.99f ? VERTEX_SHADER_DIRECT : VERTEX_SHADER, stack);
             if (scale < 0.99f) {
                 scaled = createScaled(device, context, descriptorPool, descriptorSetLayout, pipelineLayout,
                         sampler, width, height, scale, stack);
@@ -438,9 +463,10 @@ public final class FrameCompositor implements AutoCloseable {
         return out.get(0);
     }
 
-    private static long createPipeline(VkDevice device, long renderPass, long layout, MemoryStack stack) {
+    private static long createPipeline(
+            VkDevice device, long renderPass, long layout, String vertexSource, MemoryStack stack) {
         byte[] vertexSpirv = ShaderCompiler.compile(
-                "xalvulkan-compose.vert", Shaderc.shaderc_glsl_vertex_shader, VERTEX_SHADER);
+                "xalvulkan-compose.vert", Shaderc.shaderc_glsl_vertex_shader, vertexSource);
         byte[] fragmentSpirv = ShaderCompiler.compile(
                 "xalvulkan-compose.frag", Shaderc.shaderc_glsl_fragment_shader, FRAGMENT_SHADER);
         long vertexModule = TriangleRenderer.createShaderModule(device, vertexSpirv, stack);
@@ -803,7 +829,7 @@ public final class FrameCompositor implements AutoCloseable {
         long framebuffer = createFramebuffer(device, renderPass, view, scaledWidth, scaledHeight, stack);
         long descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
         writeDescriptorSet(device, descriptorSet, view, sampler, stack);
-        long pipeline = createPipeline(device, renderPass, pipelineLayout, stack);
+        long pipeline = createPipeline(device, renderPass, pipelineLayout, VERTEX_SHADER, stack);
         return new Scaled(factor, scaledWidth, scaledHeight, image, memory, view, framebuffer,
                 renderPass, pipeline, descriptorSet);
     }

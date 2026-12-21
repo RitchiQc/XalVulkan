@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1
+
+- Correction de l'orientation de l'image en mode upscale (échelle < 1) : la passe d'affichage utilise un vertex shader à UV directs (`VERTEX_SHADER_DIRECT`) au lieu de ré-appliquer l'inversion des UV utilisée pour lire l'image OpenGL (double inversion qui retournait l'image verticalement).
+- Test de garde-fou `FrameCompositorShaderTest` (UV inversés pour la lecture GL, UV directs pour l'affichage de la cible réduite).
+
 ## 0.7.0
 
 - Chaîne d'upscaling en deux passes (`FrameCompositor` avec facteur d'échelle, `XALVULKAN_SCALE` / `-Dxalvulkan.scale`, 0,25 à 1,0) : cible de rendu interne réduite (`COLOR_ATTACHMENT | SAMPLED`, `finalLayout SHADER_READ_ONLY_OPTIMAL`), render pass, framebuffer, second pipeline et second descriptor set ; passe A de réduction, passe B d'agrandissement vers la swapchain.
