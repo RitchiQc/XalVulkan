@@ -4,11 +4,11 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK;
 import org.lwjgl.vulkan.VkApplicationInfo;
-import org.lwjgl.vulkan.VkExtensionProperties;
 import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkInstanceCreateInfo;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
+import org.xaltar.xalvulkan.vk.VulkanQueries;
 
 import java.nio.IntBuffer;
 import java.util.ArrayList;
@@ -20,8 +20,6 @@ import static org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
 import static org.lwjgl.vulkan.VK10.vkCreateInstance;
 import static org.lwjgl.vulkan.VK10.vkDestroyInstance;
-import static org.lwjgl.vulkan.VK10.vkEnumerateDeviceExtensionProperties;
-import static org.lwjgl.vulkan.VK10.vkEnumerateInstanceExtensionProperties;
 import static org.lwjgl.vulkan.VK10.vkEnumeratePhysicalDevices;
 import static org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceProperties;
 import static org.lwjgl.vulkan.VK11.VK_API_VERSION_1_1;
@@ -63,7 +61,7 @@ public final class VulkanProbe {
                 }
                 VkInstance instance = new VkInstance(handle.get(0), createInfo);
                 try {
-                    return ProbeReport.of(loaderVersion, adapters(stack, instance, instanceExtensions(stack)));
+                    return ProbeReport.of(loaderVersion, adapters(stack, instance, VulkanQueries.instanceExtensions(stack)));
                 } finally {
                     vkDestroyInstance(instance, null);
                 }
@@ -105,50 +103,10 @@ public final class VulkanProbe {
                     properties.deviceNameString(),
                     properties.apiVersion(),
                     ProbeReport.deviceTypeName(properties.deviceType()),
-                    extensions(stack, physical),
+                    VulkanQueries.deviceExtensions(stack, physical),
                     instanceExtensions));
         }
         return adapters;
     }
-
-    /** Extensions d'instance (surfaces, debug) : elles ne dépendent pas d'un adaptateur. */
-    private static List<String> instanceExtensions(MemoryStack stack) {
-        IntBuffer count = stack.mallocInt(1);
-        if (vkEnumerateInstanceExtensionProperties((CharSequence) null, count, null) != VK_SUCCESS) {
-            return List.of();
-        }
-        int total = count.get(0);
-        if (total <= 0) {
-            return List.of();
-        }
-        VkExtensionProperties.Buffer buffer = VkExtensionProperties.calloc(total, stack);
-        if (vkEnumerateInstanceExtensionProperties((CharSequence) null, count, buffer) != VK_SUCCESS) {
-            return List.of();
-        }
-        List<String> names = new ArrayList<>(total);
-        for (int index = 0; index < total; index++) {
-            names.add(buffer.get(index).extensionNameString());
-        }
-        return names;
-    }
-
-    private static List<String> extensions(MemoryStack stack, VkPhysicalDevice physical) {
-        IntBuffer count = stack.mallocInt(1);
-        if (vkEnumerateDeviceExtensionProperties(physical, (CharSequence) null, count, null) != VK_SUCCESS) {
-            return List.of();
-        }
-        int total = count.get(0);
-        if (total <= 0) {
-            return List.of();
-        }
-        VkExtensionProperties.Buffer buffer = VkExtensionProperties.calloc(total, stack);
-        if (vkEnumerateDeviceExtensionProperties(physical, (CharSequence) null, count, buffer) != VK_SUCCESS) {
-            return List.of();
-        }
-        List<String> names = new ArrayList<>(total);
-        for (int index = 0; index < total; index++) {
-            names.add(buffer.get(index).extensionNameString());
-        }
-        return names;
-    }
 }
+

@@ -8,6 +8,7 @@ import org.xaltar.xallib.log.LogRecord;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.probe.ProbeReport;
 import org.xaltar.xalvulkan.probe.VulkanProbe;
+import org.xaltar.xalvulkan.vk.VulkanContext;
 
 /**
  * Point d'entrée client de XalVulkan.
@@ -35,6 +36,14 @@ public final class XalVulkan implements ClientModInitializer {
         report = result;
         for (String line : result.format().split("\n")) {
             LOG.info(line);
+        }
+        try (VulkanContext context = VulkanContext.create()) {
+            LOG.info("Contexte Vulkan V1 : " + context.describe());
+            LOG.info("Contexte Vulkan V1 : " + context.recordEmptyCommandBuffer());
+            LOG.info("Contexte Vulkan V1 libéré (la swapchain sera branchée en V2)");
+        } catch (RuntimeException error) {
+            LOG.warn("Contexte Vulkan V1 indisponible : "
+                    + error.getClass().getSimpleName() + " : " + error.getMessage());
         }
     }
 
