@@ -14,6 +14,22 @@
   `VK_AMD_anti_lag` et `VK_NV_low_latency2` via les mixins `VulkanBackendAntiLagMixin`, `VulkanGpuSurfaceAntiLagMixin`,
   `VulkanDeviceAntiLagMixin` de XalOptimizer).
 
+## 1bis. Fenêtre de versions (vérifié sur les jars 26.2 / 26.3 / 26.4)
+
+| Version | Moteur | FSR Redstone possible | API notable |
+|---|---|---|---|
+| 1.21.11 | OpenGL | non (pas de Vulkan) | `GlStateManager`, pas de `MainTarget` Vulkan |
+| 26.1 | OpenGL | non (pas de Vulkan) | idem |
+| 26.2 | Vulkan expérimental (`preferredGraphicsBackend:"vulkan"`) | **oui** | `RenderTarget`: `width/height`, `resize(int,int)`, `createBuffers(int,int)`, `blitAndBlendToTexture(GpuTextureView, GpuTextureView)` (types `com.mojang.blaze3d.textures.*`) ; moteur `com.mojang.blaze3d.vulkan.*` ; pas de `copyColorFrom` |
+| 26.3 | Vulkan (`com.mojang.renderpearl`) | **oui** | `blitAndBlendToTexture(2 args)` (types `com.mojang.renderpearl.api.textures.*`), + `copyColorFrom` |
+| 26.4 | Vulkan par défaut | **oui** | `blitAndBlendToTexture(1 arg)` |
+
+- Compatibilité croisée à gérer via Stonecutter : package des `GpuTextureView` (26.2 `blaze3d.textures` → 26.3+
+  `renderpearl.api.textures`) et arité de `blitAndBlendToTexture` (2 args en 26.2–26.3, 1 arg en 26.4).
+- 26.2/26.3 exigent `preferredGraphicsBackend:"vulkan"` dans `options.txt` (XalLauncher le gère via son mode graphique).
+- Anti-Lag 2 (requis par FSR Frame Generation) déjà implémenté côté XalOptimizer sur 26.2–26.4.
+- 1.21.11 et 26.1 : FSR Redstone impossible sans couche GL → VK complète (V5).
+
 ## 2. Ce que permettent réellement les bibliothèques
 
 | | FSR 4.1.2 « Redstone » (SDK AMD FSR 2.4.0) | DLSS 4.5 (NVIDIA Streamline) |
