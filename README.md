@@ -18,7 +18,9 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
 - **`ProbeReport`** : résultat de la sonde, formatable (`chargeur Vulkan 1.4.359`, par adaptateur `[x] / [ ]` pour chaque extension suivie).
 - Journal : `[XalVulkan] ...` via XalLib → SLF4J.
 
-> Limite V2 : la surface Vulkan n'est implémentée que pour **Windows** (`VK_KHR_win32_surface`) ; sous Linux/macOS la swapchain est ignorée avec un message explicite, sans impact sur le jeu.
+> Limites V2 :
+> - la surface Vulkan n'est implémentée que pour **Windows** (`VK_KHR_win32_surface`) ; sous Linux/macOS la swapchain est ignorée avec un message explicite, sans impact sur le jeu ;
+> - la présentation de démonstration (image mauve `#8b5cf6`) recouvre la fenêtre du jeu, qui partage le même HWND que le contexte OpenGL : elle n'a donc lieu que si `-Dxalvulkan.demoSwapchain=true` est passé à la JVM. Par défaut, la surface et la swapchain sont créées et journalisées, mais rien n'est présenté — le jeu reste affiché normalement en OpenGL.
 
 ## Validation en jeu
 
@@ -45,6 +47,8 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
 [XalVulkan] Swapchain V2 : 854x480, 2 images, format 44, mode de présentation 2
 [XalVulkan] Swapchain V2 : image 0 effacée puis présentée
 ```
+
+(Log obtenu avec `-Dxalvulkan.demoSwapchain=true`. Sans cette propriété, la dernière ligne devient `Swapchain V2 : présentation de démonstration désactivée (-Dxalvulkan.demoSwapchain=true pour l'activer)` et la fenêtre du jeu reste affichée normalement en OpenGL.)
 
 Notes :
 

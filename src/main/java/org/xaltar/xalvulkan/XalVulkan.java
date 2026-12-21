@@ -69,10 +69,24 @@ public final class XalVulkan implements ClientModInitializer {
             LOG.info("Surface Vulkan V2 : " + surface.description());
             swapchain = Swapchain.create(context, surface);
             LOG.info("Swapchain V2 : " + swapchain.describe());
-            LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
+            if (demoSwapchain()) {
+                LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
+            } else {
+                LOG.info("Swapchain V2 : présentation de démonstration désactivée "
+                        + "(-Dxalvulkan.demoSwapchain=true pour l'activer)");
+            }
         } catch (RuntimeException error) {
             LOG.warn("Swapchain V2 indisponible : " + describe(error));
         }
+    }
+
+    /**
+     * La présentation d'une image mauve de démonstration (V2) recouvre la
+     * fenêtre du jeu (même HWND que le contexte OpenGL) : elle n'a donc lieu
+     * que sur demande explicite.
+     */
+    private static boolean demoSwapchain() {
+        return Boolean.parseBoolean(System.getProperty("xalvulkan.demoSwapchain", "false"));
     }
 
     private static String describe(RuntimeException error) {

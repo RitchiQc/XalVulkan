@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- La présentation de démonstration (image mauve `#8b5cf6`) n'a plus lieu par défaut : la surface et la swapchain sont créées et journalisées, mais rien n'est présenté, pour laisser le jeu affiché normalement en OpenGL. Elle s'active avec `-Dxalvulkan.demoSwapchain=true`.
+- Validé en jeu (1.21.11) : swapchain 854×480 créée, « présentation de démonstration désactivée », aucune erreur.
+
 ## 0.3.0
 
 - Swapchain V2 (`VkSurface`, `Swapchain`) : surface `VK_KHR_win32_surface` créée sur le HWND de la fenêtre GLFW (`glfwGetWin32Window`), swapchain (format `B8G8R8A8_UNORM` préféré, présentation `MAILBOX` puis `FIFO`, taille issue de `currentExtent`), images, sémaphores et fence.
