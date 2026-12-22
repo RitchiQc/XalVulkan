@@ -2,6 +2,7 @@ package org.xaltar.xalvulkan.vk;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FrameCompositorShaderTest {
@@ -37,4 +38,20 @@ class FrameCompositorShaderTest {
         assertTrue(EasuStage.COMPUTE_SHADER.contains("imageStore("));
         assertTrue(EasuStage.COMPUTE_SHADER.contains("lanczos2("));
     }
-}
+
+    @Test
+    void pboReadbackIsOptIn() {
+        String previous = System.getProperty("xalvulkan.pbo");
+        try {
+            System.setProperty("xalvulkan.pbo", "false");
+            assertFalse(FrameCompositor.pboEnabled());
+            System.setProperty("xalvulkan.pbo", "true");
+            assertTrue(FrameCompositor.pboEnabled());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("xalvulkan.pbo");
+            } else {
+                System.setProperty("xalvulkan.pbo", previous);
+            }
+        }
+    }}

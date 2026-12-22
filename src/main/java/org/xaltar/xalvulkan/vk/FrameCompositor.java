@@ -6,6 +6,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL32;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.shaderc.Shaderc;
@@ -166,6 +167,8 @@ public final class FrameCompositor implements AutoCloseable {
             """;
 
     private static final long NO_TIMEOUT = ~0L;
+    /** Attente bornee de l'image de swapchain : un pilote qui n'accorde plus l'image ne fige pas le jeu. */
+    private static final long ACQUIRE_TIMEOUT_NS = 2_000_000_000L;
     private static final int BYTES_PER_PIXEL = 4;
 
     private final VulkanContext context;
@@ -657,10 +660,77 @@ public final class FrameCompositor implements AutoCloseable {
     }
 
     /**
-     * Double tampon de PBO (Pixel Buffer Objects) : la frame N est lue dans un PBO
-     * tandis que la frame N-1 est mappée et copiée vers le buffer de staging Vulkan.
-     * Une frame de latence est ajoutée, mais le thread de rendu ne se bloque plus sur
-     * la lecture GPU. Repli synchrone si les PBO ou le mappage de plage manquent.
+     * État OpenGL de lecture (pack) sauvegardé puis restauré autour du readback :
+     * d'autres mods (Sodium, Nvidium…) partagent ce contexte.
+     */
+    private record PackState(
+            int packBuffer,
+            int readBuffer,
+            int framebuffer,
+            int rowLength,
+            int skipRows,
+            int skipPixels,
+            int alignment,
+            boolean swapBytes) {
+        static PackState capture() {
+            return new PackState(
+                    GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING),
+                    GL11.glGetInteger(GL11.GL_READ_BUFFER),
+                    GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING),
+                    GL11.glGetInteger(GL11.GL_PACK_ROW_LENGTH),
+                    GL11.glGetInteger(GL11.GL_PACK_SKIP_ROWS),
+                    GL11.glGetInteger(GL11.GL_PACK_SKIP_PIXELS),
+                    GL11.glGetInteger(GL11.GL_PACK_ALIGNMENT),
+                    GL11.glGetBoolean(GL11.GL_PACK_SWAP_BYTES));
+        }
+
+        /** Pack propre : lignes compactes RGBA et lecture du bon tampon (FBO ou back buffer). */
+        void applyClean() {
+            GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_SWAP_BYTES, 0);
+            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
+            GL11.glReadBuffer(framebuffer == 0 ? GL11.GL_BACK : GL30.GL_COLOR_ATTACHMENT0);
+        }
+
+        void restore() {
+            GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, rowLength);
+            GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS, skipRows);
+            GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS, skipPixels);
+            GL11.glPixelStorei(GL11.GL_PACK_SWAP_BYTES, swapBytes ? 1 : 0);
+            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, alignment);
+            GL11.glReadBuffer(readBuffer);
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, packBuffer);
+        }
+    }
+
+    /**
+     * Lecture synchrone de la frame OpenGL dans le buffer de staging : chemin par
+     * défaut, avec état GL propre et restauré (un autre mod ou une autre passe peut
+     * avoir laissé GL_PACK_ROW_LENGTH ou un PBO lié).
+     */
+    private void readSync() {
+        PackState state = PackState.capture();
+        try {
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+            state.applyClean();
+            GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
+        } finally {
+            state.restore();
+        }
+    }
+
+    /** Lecture PBO optionnelle (désactivée par défaut, voir {@link Readback}). */
+    static boolean pboEnabled() {
+        return Readback.enabled();
+    }    /**
+     * Double tampon de PBO, uniquement sur demande explicite
+     * ({@code -Dxalvulkan.pbo=true} ou {@code XALVULKAN_PBO=true}). Désactivé par
+     * défaut : sur certains pilotes (AMD), le mappage du PBO renvoie une image
+     * incomplète (bandes de bruit) et la composition se fige. Même activé, la copie
+     * est protégée par une barrière GL et un mappage non signalé retombe sur la
+     * lecture synchrone au lieu de bloquer le thread de rendu.
      */
     private static final class Readback implements AutoCloseable {
         private static final int COUNT = 2;
@@ -669,15 +739,28 @@ public final class FrameCompositor implements AutoCloseable {
         private long size;
         private boolean created;
         private boolean available;
+        private long pendingSync;
+
+        static boolean enabled() {
+            String value = System.getProperty("xalvulkan.pbo");
+            if (value == null) {
+                value = System.getenv("XALVULKAN_PBO");
+            }
+            return value != null && Boolean.parseBoolean(value.trim());
+        }
 
         static Readback create(int width, int height) {
             Readback readback = new Readback();
             readback.size = (long) width * height * BYTES_PER_PIXEL;
+            if (!enabled() || readback.size <= 0) {
+                return readback;
+            }
             try {
                 org.lwjgl.opengl.GLCapabilities capabilities = GL.getCapabilities();
                 boolean pixelBuffer = capabilities.OpenGL21 || capabilities.GL_ARB_pixel_buffer_object;
                 boolean mapRange = capabilities.OpenGL30 || capabilities.GL_ARB_map_buffer_range;
-                if (!pixelBuffer || !mapRange || readback.size <= 0) {
+                boolean sync = capabilities.OpenGL32 || capabilities.GL_ARB_sync;
+                if (!pixelBuffer || !mapRange || !sync) {
                     return readback;
                 }
                 GL15.glGenBuffers(readback.buffers);
@@ -700,63 +783,88 @@ public final class FrameCompositor implements AutoCloseable {
                 return false;
             }
             try {
-                int current = buffers[frame % COUNT];
-                GL11.glReadBuffer(GL11.GL_BACK);
-                GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
-                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, current);
-                GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
-                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
-                boolean copied = false;
-                if (frame > 0) {
-                    int previous = buffers[(frame - 1) % COUNT];
-                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previous);
-                    ByteBuffer mapped = GL30.glMapBufferRange(
-                            GL21.GL_PIXEL_PACK_BUFFER, 0L, size, GL30.GL_MAP_READ_BIT);
-                    if (mapped != null) {
-                        int length = Math.min(mapped.remaining(), destination.capacity());
-                        ByteBuffer source = mapped.duplicate();
-                        source.limit(length);
-                        destination.clear();
-                        destination.put(source);
-                        destination.flip();
-                        copied = length > 0;
+                PackState state = PackState.capture();
+                try {
+                    state.applyClean();
+                    boolean copied = false;
+                    if (frame > 0 && signaled(pendingSync)) {
+                        copied = copyMapped(destination, buffers[(frame - 1) % COUNT]);
                     }
-                    GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
+                    int current = buffers[frame % COUNT];
+                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, current);
+                    GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
                     GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+                    if (pendingSync != 0L) {
+                        GL32.glDeleteSync(pendingSync);
+                    }
+                    pendingSync = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                    frame++;
+                    return copied;
+                } finally {
+                    state.restore();
                 }
-                frame++;
-                return copied;
             } catch (RuntimeException failed) {
                 available = false;
                 return false;
             }
         }
 
+        /** Vrai si la copie GPU est terminée (barrière absente ou déjà signalée, sans attente). */
+        private static boolean signaled(long sync) {
+            if (sync == 0L) {
+                return true;
+            }
+            int status = GL32.glClientWaitSync(sync, 0, 0L);
+            return status == GL32.GL_ALREADY_SIGNALED || status == GL32.GL_CONDITION_SATISFIED;
+        }
+
+        /** Mappe le PBO rempli et copie son contenu ; refuse tout mappage partiel. */
+        private boolean copyMapped(ByteBuffer destination, int buffer) {
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, buffer);
+            try {
+                ByteBuffer mapped = GL30.glMapBufferRange(
+                        GL21.GL_PIXEL_PACK_BUFFER, 0L, size, GL30.GL_MAP_READ_BIT);
+                if (mapped == null || mapped.remaining() < destination.capacity()) {
+                    return false;
+                }
+                ByteBuffer source = mapped.duplicate();
+                source.limit(Math.min(source.remaining(), destination.capacity()));
+                destination.clear();
+                destination.put(source);
+                destination.flip();
+                return destination.limit() > 0;
+            } finally {
+                GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+            }
+        }
+
         @Override
         public void close() {
             available = false;
+            if (pendingSync != 0L) {
+                GL32.glDeleteSync(pendingSync);
+                pendingSync = 0L;
+            }
             if (created) {
                 created = false;
                 GL15.glDeleteBuffers(buffers);
             }
         }
     }
-
     /**
      * Lit la frame OpenGL courante, la téléverse dans la texture Vulkan puis
      * l'affiche en plein écran dans la swapchain.
      */
     public String captureAndPresent() {
         if (!readback.read(stagingView, width, height)) {
-            GL11.glReadBuffer(GL11.GL_BACK);
-            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
-            GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
+            readSync();
         }
         VkDevice device = context.device();
         VkCommandBuffer commandBuffer = context.commandBuffer();
         try (MemoryStack stack = stackPush()) {
             IntBuffer imageIndex = stack.mallocInt(1);
-            int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), NO_TIMEOUT,
+            int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), ACQUIRE_TIMEOUT_NS,
                     swapchain.imageAvailable(), VK_NULL_HANDLE, imageIndex);
             if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
                 throw new IllegalStateException("vkAcquireNextImageKHR a échoué (VkResult " + acquire + ")");

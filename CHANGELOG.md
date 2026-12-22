@@ -1,5 +1,10 @@
 # Changelog
+## 0.12.1
 
+- **Correction du rendu corrompu et du gel sur « Joining world… » (AMD et NVIDIA)** : la lecture PBO de la V4.5 est désormais **optionnelle** (`-Dxalvulkan.pbo=true` / `XALVULKAN_PBO=true`), désactivée par défaut. Sur les pilotes AMD et NVIDIA, le mappage du PBO renvoyait une image incomplète (bandes de bruit en bas de l'écran) et pouvait bloquer le thread de rendu ; la composition repasse par la lecture synchrone, déjà validée en jeu.
+- **État GL de lecture assaini et restauré** : `GL_PACK_ROW_LENGTH`, `GL_PACK_SKIP_ROWS`, `GL_PACK_SKIP_PIXELS`, `GL_PACK_SWAP_BYTES`, `GL_PACK_ALIGNMENT`, `GL_READ_BUFFER` et la liaison `GL_PIXEL_PACK_BUFFER` sont sauvegardés puis restaurés autour de chaque lecture, et le tampon lu est choisi selon le FBO lié (`GL_BACK` ou `GL_COLOR_ATTACHMENT0`) — plus de corruption quand un autre mod (Sodium, etc.) a modifié l'état de pack.
+- **Plus de gel du jeu sur un pilote récalcitrant** : `vkAcquireNextImageKHR` du compositeur attend au maximum 2 s (au lieu d'une attente infinie) ; au-delà, la composition Vulkan est désactivée pour la session et Minecraft reprend son flip OpenGL normal.
+- **PBO durci quand il est activé** : barrière `glFenceSync`/`glClientWaitSync` (mappage sans attente), refus de tout mappage partiel (retour à la lecture synchrone), suppression propre des barrières.
 ## 0.12.0
 
 - **Sonde Vulkan robuste sous pilote NVIDIA (fin du crash « Out of stack space »)** : les énumérations d'extensions (`VulkanQueries.instanceExtensions`, `deviceExtensions`, `graphicsQueueFamily`) et les `VkPhysicalDeviceProperties` ne sont plus allouées dans la `MemoryStack` de LWJGL (64 Kio par thread, saturée par les longues listes d'extensions NVIDIA) mais sur le tas natif, libérées dans un `finally`. Le message d'échec de sonde distingue la pile LWJGL saturée (« définir -Dorg.lwjgl.system.stackSize=512 ») des autres erreurs Vulkan.
