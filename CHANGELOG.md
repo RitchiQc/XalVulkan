@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0
+
+- **Lecture de la frame OpenGL sans blocage (V4.5)** : double tampon de PBO (`GL_PIXEL_PACK_BUFFER`) avec `glMapBufferRange` — la frame N est lue dans un PBO pendant que la frame N-1 est copiée vers le buffer de staging Vulkan (une frame de latence, plus de `glReadPixels` synchrone). Repli automatique sur la lecture synchrone si les PBO ou le mappage de plage manquent, ou en cas d'erreur GL. Libération des PBO à la fermeture du compositeur.
+
 ## 0.11.1
 
 - Avertissement explicite au démarrage quand `XALVULKAN_SCALE` < 1 : qualité dégradée (le jeu rend toujours en pleine résolution, aucun gain de FPS), conseil de rester à 0,75 minimum ou 1,0.

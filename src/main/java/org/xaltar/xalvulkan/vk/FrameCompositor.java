@@ -1,7 +1,11 @@
 package org.xaltar.xalvulkan.vk;
 
 import org.lwjgl.PointerBuffer;
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
+import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.shaderc.Shaderc;
@@ -185,6 +189,7 @@ public final class FrameCompositor implements AutoCloseable {
     private final long pipeline;
     private final float sharpen;
     private final Scaled scaled;
+    private final Readback readback;
     private boolean closed;
 
     private FrameCompositor(
@@ -228,6 +233,7 @@ public final class FrameCompositor implements AutoCloseable {
         this.pipeline = pipeline;
         this.sharpen = sharpen;
         this.scaled = scaled;
+        this.readback = Readback.create(this.width, this.height);
     }
 
     private record Staging(long buffer, long memory, ByteBuffer view) {
@@ -651,13 +657,101 @@ public final class FrameCompositor implements AutoCloseable {
     }
 
     /**
+     * Double tampon de PBO (Pixel Buffer Objects) : la frame N est lue dans un PBO
+     * tandis que la frame N-1 est mappée et copiée vers le buffer de staging Vulkan.
+     * Une frame de latence est ajoutée, mais le thread de rendu ne se bloque plus sur
+     * la lecture GPU. Repli synchrone si les PBO ou le mappage de plage manquent.
+     */
+    private static final class Readback implements AutoCloseable {
+        private static final int COUNT = 2;
+        private final int[] buffers = new int[COUNT];
+        private int frame;
+        private long size;
+        private boolean created;
+        private boolean available;
+
+        static Readback create(int width, int height) {
+            Readback readback = new Readback();
+            readback.size = (long) width * height * BYTES_PER_PIXEL;
+            try {
+                org.lwjgl.opengl.GLCapabilities capabilities = GL.getCapabilities();
+                boolean pixelBuffer = capabilities.OpenGL21 || capabilities.GL_ARB_pixel_buffer_object;
+                boolean mapRange = capabilities.OpenGL30 || capabilities.GL_ARB_map_buffer_range;
+                if (!pixelBuffer || !mapRange || readback.size <= 0) {
+                    return readback;
+                }
+                GL15.glGenBuffers(readback.buffers);
+                readback.created = true;
+                for (int buffer : readback.buffers) {
+                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, buffer);
+                    GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, readback.size, GL15.GL_STREAM_READ);
+                }
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+                readback.available = true;
+            } catch (RuntimeException unavailable) {
+                readback.close();
+            }
+            return readback;
+        }
+
+        /** Renvoie vrai quand la frame précédente a été copiée dans {@code destination}. */
+        boolean read(ByteBuffer destination, int width, int height) {
+            if (!available) {
+                return false;
+            }
+            try {
+                int current = buffers[frame % COUNT];
+                GL11.glReadBuffer(GL11.GL_BACK);
+                GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, current);
+                GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
+                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+                boolean copied = false;
+                if (frame > 0) {
+                    int previous = buffers[(frame - 1) % COUNT];
+                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previous);
+                    ByteBuffer mapped = GL30.glMapBufferRange(
+                            GL21.GL_PIXEL_PACK_BUFFER, 0L, size, GL30.GL_MAP_READ_BIT);
+                    if (mapped != null) {
+                        int length = Math.min(mapped.remaining(), destination.capacity());
+                        ByteBuffer source = mapped.duplicate();
+                        source.limit(length);
+                        destination.clear();
+                        destination.put(source);
+                        destination.flip();
+                        copied = length > 0;
+                    }
+                    GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
+                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+                }
+                frame++;
+                return copied;
+            } catch (RuntimeException failed) {
+                available = false;
+                return false;
+            }
+        }
+
+        @Override
+        public void close() {
+            available = false;
+            if (created) {
+                created = false;
+                GL15.glDeleteBuffers(buffers);
+            }
+        }
+    }
+
+    /**
      * Lit la frame OpenGL courante, la téléverse dans la texture Vulkan puis
      * l'affiche en plein écran dans la swapchain.
      */
     public String captureAndPresent() {
-        GL11.glReadBuffer(GL11.GL_BACK);
-        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
-        GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
+        if (!readback.read(stagingView, width, height)) {
+            GL11.glReadBuffer(GL11.GL_BACK);
+            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
+            GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
+        }
         VkDevice device = context.device();
         VkCommandBuffer commandBuffer = context.commandBuffer();
         try (MemoryStack stack = stackPush()) {
@@ -860,6 +954,7 @@ public final class FrameCompositor implements AutoCloseable {
         closed = true;
         VkDevice device = context.device();
         vkDeviceWaitIdle(device);
+        readback.close();
         if (scaled != null) {
             destroyScaled(device, scaled);
         }
