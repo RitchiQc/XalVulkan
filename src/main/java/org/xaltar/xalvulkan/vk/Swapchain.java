@@ -125,7 +125,7 @@ public final class Swapchain implements AutoCloseable {
             throw new IllegalStateException("aucun format de surface exploitable");
         }
         int presentMode = SwapchainChoice.choosePresentMode(
-                modes, VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_KHR);
+                modes, requestedPresentMode(), VK_PRESENT_MODE_FIFO_KHR);
         SwapchainChoice.Extent extent = SwapchainChoice.chooseExtent(
                 capabilities.currentExtent().width(), capabilities.currentExtent().height(),
                 capabilities.minImageExtent().width(), capabilities.minImageExtent().height(),
@@ -145,7 +145,9 @@ public final class Swapchain implements AutoCloseable {
         VkDevice device = context.device();
         try (MemoryStack stack = stackPush()) {
             SurfaceOptions options = readSurface(physical, surface, stack);
-            int imageCount = Math.max(2, options.minImageCount());
+            // Une image de plus que le minimum : condition pour que MAILBOX depasse le
+            // taux de rafraichissement (l'acquisition ne bloque plus sur la presentation).
+            int imageCount = Math.max(2, options.minImageCount() + 1);
             if (options.maxImageCount() > 0) {
                 imageCount = Math.min(imageCount, options.maxImageCount());
             }
@@ -353,4 +355,16 @@ public final class Swapchain implements AutoCloseable {
             throw new IllegalStateException(operation + " a échoué (VkResult " + result + ")");
         }
     }
-}
+
+    /** Mode de présentation demandé (`-Dxalvulkan.present=mailbox|immediate|fifo`). */
+    private static int requestedPresentMode() {
+        String value = System.getProperty("xalvulkan.present");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_PRESENT");
+        }
+        return switch (SwapchainChoice.normalizePresent(value)) {
+            case "immediate" -> VK_PRESENT_MODE_IMMEDIATE_KHR;
+            case "fifo" -> VK_PRESENT_MODE_FIFO_KHR;
+            default -> VK_PRESENT_MODE_MAILBOX_KHR;
+        };
+    }}

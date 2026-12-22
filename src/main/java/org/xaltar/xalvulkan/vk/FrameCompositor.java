@@ -193,6 +193,7 @@ public final class FrameCompositor implements AutoCloseable {
     private final float sharpen;
     private final Scaled scaled;
     private final Readback readback;
+    private final Sync sync;
     private boolean closed;
 
     private FrameCompositor(
@@ -237,9 +238,39 @@ public final class FrameCompositor implements AutoCloseable {
         this.sharpen = sharpen;
         this.scaled = scaled;
         this.readback = Readback.create(this.width, this.height);
+        this.sync = createSync(context.device(), swapchain.images().length);
     }
 
     private record Staging(long buffer, long memory, ByteBuffer view) {
+    }
+
+    /**
+     * Synchronisation propre au compositeur : une fence pour la composition GPU en
+     * cours et un sémaphore « rendu fini » par image de swapchain. La présentation
+     * est asynchrone : on n'attend jamais le vertical blanking.
+     */
+    private record Sync(long fence, long acquire, long[] present) {
+    }
+
+    private static Sync createSync(VkDevice device, int images) {
+        try (MemoryStack stack = stackPush()) {
+            VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO)
+                    .flags(VK_FENCE_CREATE_SIGNALED_BIT);
+            LongBuffer fence = stack.mallocLong(1);
+            check(vkCreateFence(device, fenceInfo, null, fence), "vkCreateFence");
+            VkSemaphoreCreateInfo semaphoreInfo = VkSemaphoreCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+            LongBuffer semaphore = stack.mallocLong(1);
+            check(vkCreateSemaphore(device, semaphoreInfo, null, semaphore), "vkCreateSemaphore");
+            long acquire = semaphore.get(0);
+            long[] present = new long[Math.max(1, images)];
+            for (int index = 0; index < present.length; index++) {
+                check(vkCreateSemaphore(device, semaphoreInfo, null, semaphore), "vkCreateSemaphore");
+                present[index] = semaphore.get(0);
+            }
+            return new Sync(fence.get(0), acquire, present);
+        }
     }
 
     /** Cible de rendu interne réduite et pipeline de downscale (upscaling V4). */
@@ -857,15 +888,24 @@ public final class FrameCompositor implements AutoCloseable {
      * l'affiche en plein écran dans la swapchain.
      */
     public String captureAndPresent() {
+        VkDevice device = context.device();
+        // La composition GPU de la frame précédente doit être terminée avant de réécrire
+        // le staging buffer et la texture intermédiaire ; on n'attend JAMAIS la
+        // présentation (c'est elle qui plafonnait au taux de rafraîchissement).
+        check(vkWaitForFences(device, sync.fence(), true, NO_TIMEOUT), "vkWaitForFences");
         if (!readback.read(stagingView, width, height)) {
             readSync();
         }
-        VkDevice device = context.device();
         VkCommandBuffer commandBuffer = context.commandBuffer();
         try (MemoryStack stack = stackPush()) {
             IntBuffer imageIndex = stack.mallocInt(1);
             int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), ACQUIRE_TIMEOUT_NS,
-                    swapchain.imageAvailable(), VK_NULL_HANDLE, imageIndex);
+                    sync.acquire(), VK_NULL_HANDLE, imageIndex);
+            if (acquire == VK_TIMEOUT || acquire == VK_NOT_READY) {
+                // Aucune image libre : frame sautée sans bloquer le jeu (la fence reste
+                // signalée, l'écran garde la dernière image présentée).
+                return "frame sautée (aucune image de swapchain disponible)";
+            }
             if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
                 throw new IllegalStateException("vkAcquireNextImageKHR a échoué (VkResult " + acquire + ")");
             }
@@ -888,7 +928,6 @@ public final class FrameCompositor implements AutoCloseable {
             return "frame " + width + "x" + height + " composée";
         }
     }
-
     /** Barrières + copie du staging buffer (pixels GL) vers la texture Vulkan. */
     private void uploadFrame(MemoryStack stack, VkCommandBuffer commandBuffer) {
         VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
@@ -1015,10 +1054,10 @@ public final class FrameCompositor implements AutoCloseable {
     private void presentFrame(MemoryStack stack, VkCommandBuffer commandBuffer, int index) {
         VkDevice device = context.device();
         VkQueue queue = context.graphicsQueue();
-        LongBuffer waitSemaphore = stack.longs(swapchain.imageAvailable());
+        LongBuffer waitSemaphore = stack.longs(sync.acquire());
         IntBuffer waitStages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
         PointerBuffer commandBuffers = stack.pointers(commandBuffer);
-        LongBuffer signalSemaphore = stack.longs(swapchain.renderFinished());
+        LongBuffer signalSemaphore = stack.longs(sync.present()[index]);
         VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                 .waitSemaphoreCount(1)
@@ -1026,9 +1065,8 @@ public final class FrameCompositor implements AutoCloseable {
                 .pWaitDstStageMask(waitStages)
                 .pCommandBuffers(commandBuffers)
                 .pSignalSemaphores(signalSemaphore);
-        check(vkQueueSubmit(queue, submit, swapchain.fence()), "vkQueueSubmit");
-        check(vkWaitForFences(device, swapchain.fence(), true, NO_TIMEOUT), "vkWaitForFences");
-        check(vkResetFences(device, swapchain.fence()), "vkResetFences");
+        check(vkResetFences(device, sync.fence()), "vkResetFences");
+        check(vkQueueSubmit(queue, submit, sync.fence()), "vkQueueSubmit");
 
         VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR)
@@ -1040,9 +1078,9 @@ public final class FrameCompositor implements AutoCloseable {
         if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
             throw new IllegalStateException("vkQueuePresentKHR a échoué (VkResult " + presented + ")");
         }
-        check(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+        // Pas de vkQueueWaitIdle ni d'attente de fence ici : la présentation reste
+        // asynchrone, la frame suivante attendra seulement la fin de la composition.
     }
-
     public String describe() {
         String base = "compositeur " + width + "x" + height + ", texture R8G8B8A8_UNORM "
                 + (width * height * BYTES_PER_PIXEL) + " octets par frame";
@@ -1062,6 +1100,11 @@ public final class FrameCompositor implements AutoCloseable {
         closed = true;
         VkDevice device = context.device();
         vkDeviceWaitIdle(device);
+        vkDestroyFence(device, sync.fence(), null);
+        vkDestroySemaphore(device, sync.acquire(), null);
+        for (long semaphore : sync.present()) {
+            vkDestroySemaphore(device, semaphore, null);
+        }
         readback.close();
         if (scaled != null) {
             destroyScaled(device, scaled);

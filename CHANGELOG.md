@@ -1,5 +1,9 @@
 # Changelog
-## 0.12.1
+## 0.12.2
+
+- **Composition non plafonnée au taux de rafraîchissement** : la boucle OpenGL → Vulkan ne se cale plus sur la présentation. La swapchain demande une image de plus que le minimum (`minImageCount + 1`, soit 3 images en pratique) pour que MAILBOX ne bloque plus à l'acquisition, et le compositeur possède sa propre synchronisation : une fence pour la composition GPU (attendue au début de la frame suivante) et un sémaphore « rendu fini » par image de swapchain. `vkQueueWaitIdle` et l'attente de fence après `vkQueuePresentKHR` sont supprimés.
+- **Acquisition sans gel** : si aucune image de swapchain n'est disponible, la frame est sautée sans bloquer le jeu (l'écran garde la dernière image présentée).
+- **Mode de présentation configurable** : `XALVULKAN_PRESENT=mailbox|immediate|fifo` (`-Dxalvulkan.present=…`), mailbox par défaut, repli FIFO si indisponible ; `SwapchainChoice.normalizePresent` + tests.## 0.12.1
 
 - **Correction du rendu corrompu et du gel sur « Joining world… » (AMD et NVIDIA)** : la lecture PBO de la V4.5 est désormais **optionnelle** (`-Dxalvulkan.pbo=true` / `XALVULKAN_PBO=true`), désactivée par défaut. Sur les pilotes AMD et NVIDIA, le mappage du PBO renvoyait une image incomplète (bandes de bruit en bas de l'écran) et pouvait bloquer le thread de rendu ; la composition repasse par la lecture synchrone, déjà validée en jeu.
 - **État GL de lecture assaini et restauré** : `GL_PACK_ROW_LENGTH`, `GL_PACK_SKIP_ROWS`, `GL_PACK_SKIP_PIXELS`, `GL_PACK_SWAP_BYTES`, `GL_PACK_ALIGNMENT`, `GL_READ_BUFFER` et la liaison `GL_PIXEL_PACK_BUFFER` sont sauvegardés puis restaurés autour de chaque lecture, et le tampon lu est choisi selon le FBO lié (`GL_BACK` ou `GL_COLOR_ATTACHMENT0`) — plus de corruption quand un autre mod (Sodium, etc.) a modifié l'état de pack.

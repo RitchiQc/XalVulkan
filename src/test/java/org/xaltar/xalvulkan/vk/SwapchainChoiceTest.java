@@ -62,4 +62,14 @@ class SwapchainChoiceTest {
         assertEquals(new SwapchainChoice.Extent(640, 480),
                 SwapchainChoice.chooseExtent(-1, -1, 800, 600, 640, 480));
     }
-}
+
+    @Test
+    void normalizesRequestedPresentMode() {
+        assertEquals("mailbox", SwapchainChoice.normalizePresent(null));
+        assertEquals("mailbox", SwapchainChoice.normalizePresent("  "));
+        assertEquals("mailbox", SwapchainChoice.normalizePresent("mailbox"));
+        assertEquals("immediate", SwapchainChoice.normalizePresent("IMMEDIATE"));
+        assertEquals("immediate", SwapchainChoice.normalizePresent("uncapped"));
+        assertEquals("fifo", SwapchainChoice.normalizePresent("vsync"));
+        assertEquals("mailbox", SwapchainChoice.normalizePresent("inconnu"));
+    }}

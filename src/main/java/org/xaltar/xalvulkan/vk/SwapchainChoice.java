@@ -61,4 +61,19 @@ public final class SwapchainChoice {
         }
         return new Extent(width, height);
     }
-}
+
+    /**
+     * Mode de présentation demandé (`XALVULKAN_PRESENT` / `-Dxalvulkan.present`) :
+     * `immediate` (non cadencé, tearing possible), `fifo` (V-Sync strict) ou
+     * `mailbox` (non cadencé sans tearing, défaut).
+     */
+    public static String normalizePresent(String value) {
+        if (value == null) {
+            return "mailbox";
+        }
+        return switch (value.trim().toLowerCase()) {
+            case "immediate", "off", "none", "uncapped", "0" -> "immediate";
+            case "fifo", "vsync", "sync", "on", "1" -> "fifo";
+            default -> "mailbox";
+        };
+    }}
