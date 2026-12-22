@@ -2,6 +2,8 @@
 
 ## 0.12.0
 
+- **Sonde Vulkan robuste sous pilote NVIDIA (fin du crash « Out of stack space »)** : les énumérations d'extensions (`VulkanQueries.instanceExtensions`, `deviceExtensions`, `graphicsQueueFamily`) et les `VkPhysicalDeviceProperties` ne sont plus allouées dans la `MemoryStack` de LWJGL (64 Kio par thread, saturée par les longues listes d'extensions NVIDIA) mais sur le tas natif, libérées dans un `finally`. Le message d'échec de sonde distingue la pile LWJGL saturée (« définir -Dorg.lwjgl.system.stackSize=512 ») des autres erreurs Vulkan.
+- **Plus aucun `OutOfMemoryError` ne tue le jeu** : `XalVulkan.onInitializeClient` attrape `Throwable` autour de `VulkanContext.create()` / `recordEmptyCommandBuffer()` (avant : seulement `RuntimeException`, l'erreur remontait sur le Render thread et Minecraft plantait sur une `NullPointerException` de génération de rapport — MC-307905), et `VulkanContext.create()` nettoie instance/device aussi sur `Error` avant de relancer.
 - **Lecture de la frame OpenGL sans blocage (V4.5)** : double tampon de PBO (`GL_PIXEL_PACK_BUFFER`) avec `glMapBufferRange` — la frame N est lue dans un PBO pendant que la frame N-1 est copiée vers le buffer de staging Vulkan (une frame de latence, plus de `glReadPixels` synchrone). Repli automatique sur la lecture synchrone si les PBO ou le mappage de plage manquent, ou en cas d'erreur GL. Libération des PBO à la fermeture du compositeur.
 
 ## 0.11.1

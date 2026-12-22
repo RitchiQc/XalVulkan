@@ -30,15 +30,22 @@ public final class VulkanQueries {
         if (total <= 0) {
             return List.of();
         }
-        VkExtensionProperties.Buffer buffer = VkExtensionProperties.calloc(total, stack);
-        if (vkEnumerateInstanceExtensionProperties((CharSequence) null, count, buffer) != VK_SUCCESS) {
-            return List.of();
+        // Hors MemoryStack : les pilotes NVIDIA exposent plus d'extensions que la
+        // pile native LWJGL par défaut (64 Kio) ne peut en contenir
+        // (« OutOfMemoryError: Out of stack space »).
+        VkExtensionProperties.Buffer buffer = VkExtensionProperties.calloc(total);
+        try {
+            if (vkEnumerateInstanceExtensionProperties((CharSequence) null, count, buffer) != VK_SUCCESS) {
+                return List.of();
+            }
+            List<String> names = new ArrayList<>(total);
+            for (int index = 0; index < total; index++) {
+                names.add(buffer.get(index).extensionNameString());
+            }
+            return names;
+        } finally {
+            buffer.free();
         }
-        List<String> names = new ArrayList<>(total);
-        for (int index = 0; index < total; index++) {
-            names.add(buffer.get(index).extensionNameString());
-        }
-        return names;
     }
 
     /** Extensions de device (swapchain, latence, …). */
@@ -51,15 +58,19 @@ public final class VulkanQueries {
         if (total <= 0) {
             return List.of();
         }
-        VkExtensionProperties.Buffer buffer = VkExtensionProperties.calloc(total, stack);
-        if (vkEnumerateDeviceExtensionProperties(physical, (CharSequence) null, count, buffer) != VK_SUCCESS) {
-            return List.of();
+        VkExtensionProperties.Buffer buffer = VkExtensionProperties.calloc(total);
+        try {
+            if (vkEnumerateDeviceExtensionProperties(physical, (CharSequence) null, count, buffer) != VK_SUCCESS) {
+                return List.of();
+            }
+            List<String> names = new ArrayList<>(total);
+            for (int index = 0; index < total; index++) {
+                names.add(buffer.get(index).extensionNameString());
+            }
+            return names;
+        } finally {
+            buffer.free();
         }
-        List<String> names = new ArrayList<>(total);
-        for (int index = 0; index < total; index++) {
-            names.add(buffer.get(index).extensionNameString());
-        }
-        return names;
     }
 
     /** Index de la première famille de files graphiques, ou {@code -1}. */
@@ -70,14 +81,18 @@ public final class VulkanQueries {
         if (total <= 0) {
             return -1;
         }
-        VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.calloc(total, stack);
-        vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families);
-        for (int index = 0; index < total; index++) {
-            VkQueueFamilyProperties family = families.get(index);
-            if (family.queueCount() > 0 && (family.queueFlags() & VK_QUEUE_GRAPHICS_BIT) != 0) {
-                return index;
+        VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.calloc(total);
+        try {
+            vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families);
+            for (int index = 0; index < total; index++) {
+                VkQueueFamilyProperties family = families.get(index);
+                if (family.queueCount() > 0 && (family.queueFlags() & VK_QUEUE_GRAPHICS_BIT) != 0) {
+                    return index;
+                }
             }
+            return -1;
+        } finally {
+            families.free();
         }
-        return -1;
     }
 }

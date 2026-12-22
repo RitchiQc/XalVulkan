@@ -161,7 +161,7 @@ public final class VulkanContext implements AutoCloseable {
             DeviceSetup setup = createDevice(stack, instance);
             device = setup.device();
             return new VulkanContext(instance, setup, requiredInstanceExtensions());
-        } catch (RuntimeException error) {
+        } catch (RuntimeException | Error error) {
             if (device != null) {
                 vkDestroyDevice(device, null);
             }
@@ -229,17 +229,27 @@ public final class VulkanContext implements AutoCloseable {
         List<Integer> families = new ArrayList<>(total);
         for (int index = 0; index < total; index++) {
             VkPhysicalDevice physical = new VkPhysicalDevice(handles.get(index), instance);
-            VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc(stack);
-            vkGetPhysicalDeviceProperties(physical, properties);
+            VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc();
+            String name;
+            String deviceType;
+            int apiVersion;
+            try {
+                vkGetPhysicalDeviceProperties(physical, properties);
+                name = properties.deviceNameString();
+                deviceType = ProbeReport.deviceTypeName(properties.deviceType());
+                apiVersion = properties.apiVersion();
+            } finally {
+                properties.free();
+            }
             int family = VulkanQueries.graphicsQueueFamily(stack, physical);
             List<String> extensions = VulkanQueries.deviceExtensions(stack, physical);
             physicalDevices.add(physical);
             families.add(family);
             candidates.add(new AdapterChoice.Candidate(
                     index,
-                    properties.deviceNameString(),
-                    ProbeReport.deviceTypeName(properties.deviceType()),
-                    properties.apiVersion(),
+                    name,
+                    deviceType,
+                    apiVersion,
                     extensions.contains(SWAPCHAIN_EXTENSION),
                     family >= 0));
         }

@@ -67,8 +67,7 @@ public final class VulkanProbe {
                 }
             }
         } catch (Throwable error) {
-            String detail = error.getMessage() == null ? "" : " : " + error.getMessage();
-            return ProbeReport.unavailable(error.getClass().getSimpleName() + detail);
+            return ProbeReport.unavailable(describeFailure(error));
         } finally {
             if (createdHere) {
                 try {
@@ -78,6 +77,17 @@ public final class VulkanProbe {
                 }
             }
         }
+    }
+
+    /** Message lisible pour un échec de sonde (pile LWJGL, erreur Vulkan…). */
+    static String describeFailure(Throwable error) {
+        String message = error.getMessage();
+        if (error instanceof OutOfMemoryError && message != null
+                && message.toLowerCase().contains("stack")) {
+            return "pile native LWJGL saturée (définir -Dorg.lwjgl.system.stackSize=512)";
+        }
+        String detail = message == null ? "" : " : " + message;
+        return error.getClass().getSimpleName() + detail;
     }
 
     private static List<ProbeReport.Adapter> adapters(
@@ -97,14 +107,18 @@ public final class VulkanProbe {
         List<ProbeReport.Adapter> adapters = new ArrayList<>(total);
         for (int index = 0; index < total; index++) {
             VkPhysicalDevice physical = new VkPhysicalDevice(handles.get(index), instance);
-            VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc(stack);
-            vkGetPhysicalDeviceProperties(physical, properties);
-            adapters.add(new ProbeReport.Adapter(
-                    properties.deviceNameString(),
-                    properties.apiVersion(),
-                    ProbeReport.deviceTypeName(properties.deviceType()),
-                    VulkanQueries.deviceExtensions(stack, physical),
-                    instanceExtensions));
+            VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc();
+            try {
+                vkGetPhysicalDeviceProperties(physical, properties);
+                adapters.add(new ProbeReport.Adapter(
+                        properties.deviceNameString(),
+                        properties.apiVersion(),
+                        ProbeReport.deviceTypeName(properties.deviceType()),
+                        VulkanQueries.deviceExtensions(stack, physical),
+                        instanceExtensions));
+            } finally {
+                properties.free();
+            }
         }
         return adapters;
     }

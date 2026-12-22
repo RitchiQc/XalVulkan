@@ -63,7 +63,8 @@ public final class XalVulkan implements ClientModInitializer {
             context = VulkanContext.create();
             LOG.info("Contexte Vulkan V1 : " + context.describe());
             LOG.info("Contexte Vulkan V1 : " + context.recordEmptyCommandBuffer());
-        } catch (RuntimeException error) {
+        } catch (Throwable error) {
+            // Un OutOfMemoryError (pile LWJGL saturée) ne doit jamais tuer le jeu.
             LOG.warn("Contexte Vulkan V1 indisponible : " + describe(error));
         }
     }
@@ -294,7 +295,8 @@ public final class XalVulkan implements ClientModInitializer {
         StackTraceElement[] frames = error.getStackTrace();
         String first = frames.length > 0 ? frames[0].toString() : "?";
         String second = frames.length > 1 ? frames[1].toString() : "?";
-        return error.getClass().getSimpleName() + " : " + error.getMessage()
+        String message = error.getMessage() == null ? "(sans message)" : error.getMessage();
+        return error.getClass().getSimpleName() + " : " + message
                 + " @ " + first + " <- " + second;
     }
 
