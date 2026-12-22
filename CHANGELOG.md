@@ -1,5 +1,10 @@
 # Changelog
-## 0.13.1
+## 0.14.0
+
+- **Deux frames en vol** : le compositeur possède 2 slots complets (command buffer dédié sur la command pool du contexte, fence, sémaphore d'acquisition, staging, image intermédiaire + descripteur, passe EASU et sémaphores « rendu fini » par image de swapchain). Le CPU prépare la frame N (lecture PBO + soumission) pendant que le GPU compose la N-1 ; on n'attend plus que la fence du slot réutilisé (2 frames plus tard) au lieu de la frame précédente. Aucun changement visuel : même résolution (render scale 1.0), même image à l'écran.
+- **Log dédupliqué** : suppression du forward SLF4J de XalVulkan (chaque ligne sortait 2× : sink XalLog + SLF4J).
+- **Instrumentation** : toutes les 600 frames, log `Profilage composition : X.XX ms/frame (lecture X.XX ms · Vulkan X.XX ms · jeu X.XX ms)` (`-Dxalvulkan.profile=false` pour couper), pour mesurer précisément la part XalVulkan dans la frame.
+- `describe()` indique désormais « 2 frames en vol ».## 0.13.1
 
 - **Upscale sans drapeau compose** : définir `XALVULKAN_SCALE < 1` (`-Dxalvulkan.scale=0.75`) active désormais la composition/render scale automatiquement, même sans `-Dxalvulkan.compose=true` (profil « Performance (Vulkan) » du pack, mode graphique OpenGL).## 0.13.0
 

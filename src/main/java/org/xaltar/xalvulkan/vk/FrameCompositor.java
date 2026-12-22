@@ -170,6 +170,8 @@ public final class FrameCompositor implements AutoCloseable {
     /** Attente bornee de l'image de swapchain : un pilote qui n'accorde plus l'image ne fige pas le jeu. */
     private static final long ACQUIRE_TIMEOUT_NS = 2_000_000_000L;
     private static final int BYTES_PER_PIXEL = 4;
+    private static final org.slf4j.Logger PROFILE =
+            org.slf4j.LoggerFactory.getLogger("XalVulkan");
 
     private final VulkanContext context;
     private final Swapchain swapchain;
@@ -180,22 +182,22 @@ public final class FrameCompositor implements AutoCloseable {
     private final long renderPass;
     private final long[] swapchainViews;
     private final long[] framebuffers;
-    private final long image;
-    private final long imageMemory;
-    private final long imageView;
+    private static final int SLOT_COUNT = 2;
+
     private final long sampler;
-    private final long stagingBuffer;
-    private final long stagingMemory;
-    private final ByteBuffer stagingView;
     private final long descriptorSetLayout;
     private final long descriptorPool;
-    private final long descriptorSet;
     private final long pipelineLayout;
     private final long pipeline;
     private final float sharpen;
-    private final EasuStage easu;
+    private final long[] presentSemaphores;
+    private final Slot[] slots;
     private final Readback readback;
-    private final Sync sync;
+    private int frameIndex;
+    private long profileReadbackNanos;
+    private long profileVulkanNanos;
+    private long profileFrames;
+    private long profileWindowStart;
     private boolean closed;
 
     private FrameCompositor(
@@ -204,22 +206,16 @@ public final class FrameCompositor implements AutoCloseable {
             long renderPass,
             long[] swapchainViews,
             long[] framebuffers,
-            long image,
-            long imageMemory,
-            long imageView,
             long sampler,
-            long stagingBuffer,
-            long stagingMemory,
-            ByteBuffer stagingView,
             long descriptorSetLayout,
             long descriptorPool,
-            long descriptorSet,
             long pipelineLayout,
             long pipeline,
             float sharpen,
             int renderWidth,
             int renderHeight,
-            EasuStage easu) {
+            long[] presentSemaphores,
+            Slot[] slots) {
         this.context = context;
         this.swapchain = swapchain;
         this.width = swapchain.width();
@@ -227,58 +223,51 @@ public final class FrameCompositor implements AutoCloseable {
         this.renderPass = renderPass;
         this.swapchainViews = swapchainViews;
         this.framebuffers = framebuffers;
-        this.image = image;
-        this.imageMemory = imageMemory;
-        this.imageView = imageView;
         this.sampler = sampler;
-        this.stagingBuffer = stagingBuffer;
-        this.stagingMemory = stagingMemory;
-        this.stagingView = stagingView;
         this.descriptorSetLayout = descriptorSetLayout;
         this.descriptorPool = descriptorPool;
-        this.descriptorSet = descriptorSet;
         this.pipelineLayout = pipelineLayout;
         this.pipeline = pipeline;
         this.sharpen = sharpen;
         this.renderWidth = renderWidth;
         this.renderHeight = renderHeight;
-        this.easu = easu;
+        this.presentSemaphores = presentSemaphores;
+        this.slots = slots;
         this.readback = Readback.create(this.renderWidth, this.renderHeight);
-        this.sync = createSync(context.device(), swapchain.images().length);
     }
 
     private record Staging(long buffer, long memory, ByteBuffer view) {
     }
 
     /**
-     * Synchronisation propre au compositeur : une fence pour la composition GPU en
-     * cours et un sémaphore « rendu fini » par image de swapchain. La présentation
-     * est asynchrone : on n'attend jamais le vertical blanking.
+     * Slot de composition (2 frames en vol) : command buffer, fence, sémaphore
+     * d'acquisition, staging, image intermédiaire, descripteur et passe EASU propres.
+     * Un slot n'est réutilisé qu'une fois sa fence signalée (2 frames plus tard).
      */
-    private record Sync(long fence, long acquire, long[] present) {
+    private record Slot(
+            long commandBuffer,
+            long fence,
+            long acquire,
+            long image,
+            long imageMemory,
+            long imageView,
+            Staging staging,
+            long descriptorSet,
+            EasuStage easu) {
     }
 
-    private static Sync createSync(VkDevice device, int images) {
-        try (MemoryStack stack = stackPush()) {
-            VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO)
-                    .flags(VK_FENCE_CREATE_SIGNALED_BIT);
-            LongBuffer fence = stack.mallocLong(1);
-            check(vkCreateFence(device, fenceInfo, null, fence), "vkCreateFence");
-            VkSemaphoreCreateInfo semaphoreInfo = VkSemaphoreCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
-            LongBuffer semaphore = stack.mallocLong(1);
-            check(vkCreateSemaphore(device, semaphoreInfo, null, semaphore), "vkCreateSemaphore");
-            long acquire = semaphore.get(0);
-            long[] present = new long[Math.max(1, images)];
-            for (int index = 0; index < present.length; index++) {
-                check(vkCreateSemaphore(device, semaphoreInfo, null, semaphore), "vkCreateSemaphore");
-                present[index] = semaphore.get(0);
-            }
-            return new Sync(fence.get(0), acquire, present);
+    /** Sémaphores « rendu fini » : un par image de swapchain (réutilisation sûre). */
+    private static long[] createPresentSemaphores(VkDevice device, int images, MemoryStack stack) {
+        VkSemaphoreCreateInfo semaphoreInfo = VkSemaphoreCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+        LongBuffer handle = stack.mallocLong(1);
+        long[] semaphores = new long[Math.max(1, images)];
+        for (int index = 0; index < semaphores.length; index++) {
+            check(vkCreateSemaphore(device, semaphoreInfo, null, handle), "vkCreateSemaphore");
+            semaphores[index] = handle.get(0);
         }
+        return semaphores;
     }
-
     public static FrameCompositor create(VulkanContext context, Swapchain swapchain) {
         return create(context, swapchain, 1.0f, 0.5f);
     }
@@ -297,50 +286,46 @@ public final class FrameCompositor implements AutoCloseable {
         long renderPass = VK_NULL_HANDLE;
         long[] swapchainViews = new long[swapchain.images().length];
         long[] framebuffers = new long[swapchain.images().length];
-        long image = VK_NULL_HANDLE;
-        long imageMemory = VK_NULL_HANDLE;
-        long imageView = VK_NULL_HANDLE;
         long sampler = VK_NULL_HANDLE;
-        Staging staging = null;
         long descriptorSetLayout = VK_NULL_HANDLE;
         long descriptorPool = VK_NULL_HANDLE;
-        long descriptorSet = VK_NULL_HANDLE;
         long pipelineLayout = VK_NULL_HANDLE;
         long pipeline = VK_NULL_HANDLE;
-        EasuStage easu = null;
+        long[] presentSemaphores = null;
+        Slot[] slots = new Slot[SLOT_COUNT];
+        int created = 0;
         try (MemoryStack stack = stackPush()) {
             renderPass = createRenderPass(device, swapchain.format(), stack);
             for (int index = 0; index < framebuffers.length; index++) {
                 swapchainViews[index] = createImageView(device, swapchain.images()[index], swapchain.format(), stack);
                 framebuffers[index] = createFramebuffer(device, renderPass, swapchainViews[index], width, height, stack);
             }
-            image = createImage(device, renderWidth, renderHeight, stack);
-            imageMemory = allocateImageMemory(context, image, stack);
-            imageView = createImageView(device, image, VK_FORMAT_R8G8B8A8_UNORM, stack);
             sampler = createSampler(device, stack);
-            staging = createStaging(context, renderWidth * renderHeight * BYTES_PER_PIXEL, stack);
             descriptorSetLayout = createDescriptorSetLayout(device, stack);
             descriptorPool = createDescriptorPool(device, stack);
-            descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
-            writeDescriptorSet(device, descriptorSet, imageView, sampler, stack);
             pipelineLayout = createPipelineLayout(device, descriptorSetLayout, stack);
             // Avec upscale, la passe d'affichage lit une cible déjà à l'endroit : UV directs + RCAS.
             pipeline = createPipeline(device, renderPass, pipelineLayout,
                     upscale ? VERTEX_SHADER_DIRECT : VERTEX_SHADER,
                     upscale ? RCAS_FRAGMENT_SHADER : FRAGMENT_SHADER,
                     stack);
-            if (upscale) {
-                easu = EasuStage.create(context, sampler, imageView, renderWidth, renderHeight,
-                        width, height, descriptorPool, descriptorSetLayout);
+            presentSemaphores = createPresentSemaphores(device, swapchain.images().length, stack);
+            for (int index = 0; index < SLOT_COUNT; index++) {
+                slots[index] = createSlot(context, sampler, descriptorPool, descriptorSetLayout,
+                        renderWidth, renderHeight, width, height, upscale, stack);
+                created = index + 1;
             }
             return new FrameCompositor(context, swapchain, renderPass, swapchainViews, framebuffers,
-                    image, imageMemory, imageView, sampler,
-                    staging.buffer(), staging.memory(), staging.view(),
-                    descriptorSetLayout, descriptorPool, descriptorSet, pipelineLayout, pipeline, sharpen,
-                    renderWidth, renderHeight, easu);
+                    sampler, descriptorSetLayout, descriptorPool, pipelineLayout, pipeline, sharpen,
+                    renderWidth, renderHeight, presentSemaphores, slots);
         } catch (Throwable error) {
-            if (easu != null) {
-                easu.close();
+            for (int index = 0; index < created; index++) {
+                destroySlot(context, slots[index]);
+            }
+            if (presentSemaphores != null) {
+                for (long semaphore : presentSemaphores) {
+                    vkDestroySemaphore(device, semaphore, null);
+                }
             }
             if (pipeline != VK_NULL_HANDLE) {
                 vkDestroyPipeline(device, pipeline, null);
@@ -354,21 +339,8 @@ public final class FrameCompositor implements AutoCloseable {
             if (descriptorSetLayout != VK_NULL_HANDLE) {
                 vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null);
             }
-            if (staging != null) {
-                vkDestroyBuffer(device, staging.buffer(), null);
-                vkFreeMemory(device, staging.memory(), null);
-            }
             if (sampler != VK_NULL_HANDLE) {
                 vkDestroySampler(device, sampler, null);
-            }
-            if (imageView != VK_NULL_HANDLE) {
-                vkDestroyImageView(device, imageView, null);
-            }
-            if (image != VK_NULL_HANDLE) {
-                vkDestroyImage(device, image, null);
-            }
-            if (imageMemory != VK_NULL_HANDLE) {
-                vkFreeMemory(device, imageMemory, null);
             }
             for (long framebuffer : framebuffers) {
                 if (framebuffer != VK_NULL_HANDLE) {
@@ -387,6 +359,61 @@ public final class FrameCompositor implements AutoCloseable {
         }
     }
 
+    private static Slot createSlot(
+            VulkanContext context, long sampler, long descriptorPool, long descriptorSetLayout,
+            int renderWidth, int renderHeight, int width, int height, boolean upscale, MemoryStack stack) {
+        VkDevice device = context.device();
+        long image = createImage(device, renderWidth, renderHeight, stack);
+        long imageMemory = allocateImageMemory(context, image, stack);
+        long imageView = createImageView(device, image, VK_FORMAT_R8G8B8A8_UNORM, stack);
+        Staging staging = createStaging(context, renderWidth * renderHeight * BYTES_PER_PIXEL, stack);
+        long descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
+        writeDescriptorSet(device, descriptorSet, imageView, sampler, stack);
+        EasuStage easu = upscale
+                ? EasuStage.create(context, sampler, imageView, renderWidth, renderHeight,
+                        width, height, descriptorPool, descriptorSetLayout)
+                : null;
+        VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO)
+                .flags(VK_FENCE_CREATE_SIGNALED_BIT);
+        LongBuffer fence = stack.mallocLong(1);
+        check(vkCreateFence(device, fenceInfo, null, fence), "vkCreateFence");
+        VkSemaphoreCreateInfo semaphoreInfo = VkSemaphoreCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+        LongBuffer acquire = stack.mallocLong(1);
+        check(vkCreateSemaphore(device, semaphoreInfo, null, acquire), "vkCreateSemaphore");
+        long commandBuffer = allocateCommandBuffer(device, context.commandPool(), stack);
+        return new Slot(commandBuffer, fence.get(0), acquire.get(0), image, imageMemory, imageView,
+                staging, descriptorSet, easu);
+    }
+
+    private static long allocateCommandBuffer(VkDevice device, long pool, MemoryStack stack) {
+        VkCommandBufferAllocateInfo info = VkCommandBufferAllocateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
+                .commandPool(pool)
+                .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+                .commandBufferCount(1);
+        PointerBuffer out = stack.mallocPointer(1);
+        check(vkAllocateCommandBuffers(device, info, out), "vkAllocateCommandBuffers");
+        return out.get(0);
+    }
+
+    private static void destroySlot(VulkanContext context, Slot slot) {
+        if (slot == null) {
+            return;
+        }
+        VkDevice device = context.device();
+        if (slot.easu() != null) {
+            slot.easu().close();
+        }
+        vkDestroyFence(device, slot.fence(), null);
+        vkDestroySemaphore(device, slot.acquire(), null);
+        vkDestroyBuffer(device, slot.staging().buffer(), null);
+        vkFreeMemory(device, slot.staging().memory(), null);
+        vkDestroyImageView(device, slot.imageView(), null);
+        vkDestroyImage(device, slot.image(), null);
+        vkFreeMemory(device, slot.imageMemory(), null);
+    }
     private static long createRenderPass(VkDevice device, int format, MemoryStack stack) {
         VkAttachmentDescription.Buffer attachment = VkAttachmentDescription.calloc(1, stack);
         attachment.get(0)
@@ -547,16 +574,17 @@ public final class FrameCompositor implements AutoCloseable {
     }
 
     private static long createDescriptorPool(VkDevice device, MemoryStack stack) {
+        // 2 slots (quad + EASU compute + EASU sortie) avec une marge : 8/4/8.
         VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(2, stack);
         sizes.get(0)
                 .type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                .descriptorCount(4);
+                .descriptorCount(8);
         sizes.get(1)
                 .type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                .descriptorCount(1);
+                .descriptorCount(4);
         VkDescriptorPoolCreateInfo info = VkDescriptorPoolCreateInfo.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
-                .maxSets(4)
+                .maxSets(8)
                 .pPoolSizes(sizes);
         LongBuffer out = stack.mallocLong(1);
         check(vkCreateDescriptorPool(device, info, null, out), "vkCreateDescriptorPool");
@@ -735,12 +763,12 @@ public final class FrameCompositor implements AutoCloseable {
      * défaut, avec état GL propre et restauré (un autre mod ou une autre passe peut
      * avoir laissé GL_PACK_ROW_LENGTH ou un PBO lié).
      */
-    private void readSync() {
+    private void readSync(ByteBuffer destination) {
         PackState state = PackState.capture();
         try {
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
             state.applyClean();
-            GL11.glReadPixels(0, 0, renderWidth, renderHeight, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
+            GL11.glReadPixels(0, 0, renderWidth, renderHeight, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, destination);
         } finally {
             state.restore();
         }
@@ -909,51 +937,61 @@ public final class FrameCompositor implements AutoCloseable {
         }
     }
     /**
-     * Lit la frame OpenGL courante, la téléverse dans la texture Vulkan puis
-     * l'affiche en plein écran dans la swapchain.
+     * Lit la frame OpenGL courante dans le slot courant, la téléverse dans sa texture
+     * intermédiaire puis l'affiche dans la swapchain. Deux frames en vol : le CPU
+     * prépare la frame N (lecture PBO + soumission) pendant que le GPU compose la N-1 ;
+     * on n'attend que la fence du slot réutilisé (2 frames plus tard).
      */
     public String captureAndPresent() {
         VkDevice device = context.device();
-        // La composition GPU de la frame précédente doit être terminée avant de réécrire
-        // le staging buffer et la texture intermédiaire ; on n'attend JAMAIS la
-        // présentation (c'est elle qui plafonnait au taux de rafraîchissement).
-        check(vkWaitForFences(device, sync.fence(), true, NO_TIMEOUT), "vkWaitForFences");
-        if (!readback.read(stagingView, renderWidth, renderHeight)) {
-            readSync();
+        int slotIndex = frameIndex % SLOT_COUNT;
+        Slot slot = slots[slotIndex];
+        long start = System.nanoTime();
+        check(vkWaitForFences(device, slot.fence(), true, NO_TIMEOUT), "vkWaitForFences");
+        if (!readback.read(slot.staging().view(), renderWidth, renderHeight)) {
+            readSync(slot.staging().view());
         }
-        VkCommandBuffer commandBuffer = context.commandBuffer();
+        long afterReadback = System.nanoTime();
         try (MemoryStack stack = stackPush()) {
             IntBuffer imageIndex = stack.mallocInt(1);
             int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), ACQUIRE_TIMEOUT_NS,
-                    sync.acquire(), VK_NULL_HANDLE, imageIndex);
+                    slot.acquire(), VK_NULL_HANDLE, imageIndex);
             if (acquire == VK_TIMEOUT || acquire == VK_NOT_READY) {
-                // Aucune image libre : frame sautée sans bloquer le jeu (la fence reste
-                // signalée, l'écran garde la dernière image présentée).
+                // Aucune image libre : frame sautée sans bloquer le jeu ; la fence du slot
+                // reste signalée (rien n'a été soumis) et peut être réutilisée.
                 return "frame sautée (aucune image de swapchain disponible)";
             }
             if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
                 throw new IllegalStateException("vkAcquireNextImageKHR a échoué (VkResult " + acquire + ")");
             }
             int index = imageIndex.get(0);
+            VkCommandBuffer commandBuffer = new VkCommandBuffer(slot.commandBuffer(), device);
             check(vkResetCommandBuffer(commandBuffer, 0), "vkResetCommandBuffer");
             VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
             check(vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer");
-            uploadFrame(stack, commandBuffer);
-            if (easu != null) {
-                easu.record(stack, commandBuffer, sharpen);
-                drawFrame(stack, commandBuffer, index, easu.outputDescriptorSet(), true);
+            uploadFrame(slot, stack, commandBuffer);
+            if (slot.easu() != null) {
+                slot.easu().record(stack, commandBuffer, sharpen);
+                drawFrame(stack, commandBuffer, index, slot.easu().outputDescriptorSet(), true);
             } else {
-                drawFrame(stack, commandBuffer, index, descriptorSet, false);
+                drawFrame(stack, commandBuffer, index, slot.descriptorSet(), false);
             }
             check(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
-            presentFrame(stack, commandBuffer, index);
+            presentFrame(slot, stack, commandBuffer, index);
+            frameIndex++;
+            long end = System.nanoTime();
+            profileReadbackNanos += afterReadback - start;
+            profileVulkanNanos += end - afterReadback;
+            profileFrames++;
+            logProfile(end);
             return "frame " + width + "x" + height + " composée";
         }
     }
-    /** Barrières + copie du staging buffer (pixels GL) vers la texture Vulkan. */
-    private void uploadFrame(MemoryStack stack, VkCommandBuffer commandBuffer) {
+
+    /** Barrières + copie du staging buffer du slot vers sa texture intermédiaire. */
+    private void uploadFrame(Slot slot, MemoryStack stack, VkCommandBuffer commandBuffer) {
         VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
                 .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                 .baseMipLevel(0)
@@ -969,7 +1007,7 @@ public final class FrameCompositor implements AutoCloseable {
                 .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
                 .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                 .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                .image(image)
+                .image(slot.image())
                 .subresourceRange(range);
         vkCmdPipelineBarrier(commandBuffer,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -987,7 +1025,7 @@ public final class FrameCompositor implements AutoCloseable {
                         .layerCount(1))
                 .imageOffset(offset -> offset.x(0).y(0).z(0))
                 .imageExtent(extent -> extent.width(renderWidth).height(renderHeight).depth(1));
-        vkCmdCopyBufferToImage(commandBuffer, stagingBuffer, image,
+        vkCmdCopyBufferToImage(commandBuffer, slot.staging().buffer(), slot.image(),
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
 
         barrier.get(0)
@@ -1000,7 +1038,6 @@ public final class FrameCompositor implements AutoCloseable {
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 0, null, null, barrier);
     }
-
     /** Quad plein écran échantillonnant la texture indiquée par {@code set}. */
     private void drawFrame(
             MemoryStack stack, VkCommandBuffer commandBuffer, int index, long set, boolean upscale) {
@@ -1042,13 +1079,13 @@ public final class FrameCompositor implements AutoCloseable {
         vkCmdEndRenderPass(commandBuffer);
     }
 
-    private void presentFrame(MemoryStack stack, VkCommandBuffer commandBuffer, int index) {
+    private void presentFrame(Slot slot, MemoryStack stack, VkCommandBuffer commandBuffer, int index) {
         VkDevice device = context.device();
         VkQueue queue = context.graphicsQueue();
-        LongBuffer waitSemaphore = stack.longs(sync.acquire());
+        LongBuffer waitSemaphore = stack.longs(slot.acquire());
         IntBuffer waitStages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
         PointerBuffer commandBuffers = stack.pointers(commandBuffer);
-        LongBuffer signalSemaphore = stack.longs(sync.present()[index]);
+        LongBuffer signalSemaphore = stack.longs(presentSemaphores[index]);
         VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                 .waitSemaphoreCount(1)
@@ -1056,8 +1093,8 @@ public final class FrameCompositor implements AutoCloseable {
                 .pWaitDstStageMask(waitStages)
                 .pCommandBuffers(commandBuffers)
                 .pSignalSemaphores(signalSemaphore);
-        check(vkResetFences(device, sync.fence()), "vkResetFences");
-        check(vkQueueSubmit(queue, submit, sync.fence()), "vkQueueSubmit");
+        check(vkResetFences(device, slot.fence()), "vkResetFences");
+        check(vkQueueSubmit(queue, submit, slot.fence()), "vkQueueSubmit");
 
         VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR)
@@ -1070,17 +1107,44 @@ public final class FrameCompositor implements AutoCloseable {
             throw new IllegalStateException("vkQueuePresentKHR a échoué (VkResult " + presented + ")");
         }
         // Pas de vkQueueWaitIdle ni d'attente de fence ici : la présentation reste
-        // asynchrone, la frame suivante attendra seulement la fin de la composition.
+        // asynchrone et le slot sera attendu 2 frames plus tard.
     }
     public String describe() {
         String base = "compositeur " + width + "x" + height + ", texture R8G8B8A8_UNORM "
-                + (width * height * BYTES_PER_PIXEL) + " octets par frame";
-        if (easu == null) {
+                + (width * height * BYTES_PER_PIXEL) + " octets par frame"
+                + ", " + SLOT_COUNT + " frames en vol";
+        if (slots.length == 0 || slots[0].easu() == null) {
             return base;
         }
         return base + ", upscale (rendu " + renderWidth + "x" + renderHeight
                 + " → " + width + "x" + height
                 + ", EASU compute + RCAS, netteté " + sharpen + ")";
+    }
+
+    /** Profilage par fenêtre de 600 frames (`-Dxalvulkan.profile=false` pour couper). */
+    private void logProfile(long now) {
+        String setting = System.getProperty("xalvulkan.profile");
+        if (setting != null
+                && (setting.equalsIgnoreCase("false") || setting.equals("0")
+                || setting.equalsIgnoreCase("off"))) {
+            return;
+        }
+        long frame = profileFrames;
+        if (frame % 600L == 1L) {
+            profileWindowStart = now;
+            profileReadbackNanos = 0L;
+            profileVulkanNanos = 0L;
+            return;
+        }
+        if (frame % 600L != 0L || profileWindowStart == 0L) {
+            return;
+        }
+        double totalMs = (now - profileWindowStart) / 1_000_000.0 / 600.0;
+        double readbackMs = profileReadbackNanos / 1_000_000.0 / 600.0;
+        double vulkanMs = profileVulkanNanos / 1_000_000.0 / 600.0;
+        PROFILE.info(String.format(java.util.Locale.ROOT,
+                "Profilage composition : %.2f ms/frame (lecture %.2f ms · Vulkan %.2f ms · jeu %.2f ms)",
+                totalMs, readbackMs, vulkanMs, Math.max(0.0, totalMs - readbackMs - vulkanMs)));
     }
 
     @Override
@@ -1091,26 +1155,44 @@ public final class FrameCompositor implements AutoCloseable {
         closed = true;
         VkDevice device = context.device();
         vkDeviceWaitIdle(device);
-        vkDestroyFence(device, sync.fence(), null);
-        vkDestroySemaphore(device, sync.acquire(), null);
-        for (long semaphore : sync.present()) {
-            vkDestroySemaphore(device, semaphore, null);
-        }
         readback.close();
-        if (easu != null) {
-            easu.close();
+        for (Slot slot : slots) {
+            if (slot != null && slot.easu() != null) {
+                slot.easu().close();
+            }
+        }
+        try (MemoryStack stack = stackPush()) {
+            PointerBuffer buffers = stack.mallocPointer(SLOT_COUNT);
+            int count = 0;
+            for (Slot slot : slots) {
+                if (slot != null) {
+                    buffers.put(count++, slot.commandBuffer());
+                }
+            }
+            if (count > 0) {
+                buffers.flip();
+                vkFreeCommandBuffers(device, context.commandPool(), buffers);
+            }
+        }
+        for (Slot slot : slots) {
+            if (slot != null) {
+                vkDestroyFence(device, slot.fence(), null);
+                vkDestroySemaphore(device, slot.acquire(), null);
+                vkDestroyBuffer(device, slot.staging().buffer(), null);
+                vkFreeMemory(device, slot.staging().memory(), null);
+                vkDestroyImageView(device, slot.imageView(), null);
+                vkDestroyImage(device, slot.image(), null);
+                vkFreeMemory(device, slot.imageMemory(), null);
+            }
+        }
+        for (long semaphore : presentSemaphores) {
+            vkDestroySemaphore(device, semaphore, null);
         }
         vkDestroyPipeline(device, pipeline, null);
         vkDestroyPipelineLayout(device, pipelineLayout, null);
         vkDestroyDescriptorPool(device, descriptorPool, null);
         vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null);
         vkDestroySampler(device, sampler, null);
-        vkDestroyImageView(device, imageView, null);
-        vkDestroyImage(device, image, null);
-        vkFreeMemory(device, imageMemory, null);
-        vkUnmapMemory(device, stagingMemory);
-        vkDestroyBuffer(device, stagingBuffer, null);
-        vkFreeMemory(device, stagingMemory, null);
         for (long framebuffer : framebuffers) {
             vkDestroyFramebuffer(device, framebuffer, null);
         }
@@ -1124,5 +1206,4 @@ public final class FrameCompositor implements AutoCloseable {
         if (result != VK_SUCCESS) {
             throw new IllegalStateException(operation + " a échoué (VkResult " + result + ")");
         }
-    }
-}
+    }}

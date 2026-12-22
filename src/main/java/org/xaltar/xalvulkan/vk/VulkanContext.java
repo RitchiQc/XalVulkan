@@ -95,6 +95,11 @@ public final class VulkanContext implements AutoCloseable {
         return commandBuffer;
     }
 
+    /** Pool de commandes du contexte : les compositeurs y allouent leurs command buffers. */
+    public long commandPool() {
+        return commandPool;
+    }
+
     public AdapterChoice.Candidate adapter() {
         return adapter;
     }
