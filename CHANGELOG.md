@@ -1,5 +1,7 @@
 # Changelog
-## 0.13.0
+## 0.13.1
+
+- **Upscale sans drapeau compose** : définir `XALVULKAN_SCALE < 1` (`-Dxalvulkan.scale=0.75`) active désormais la composition/render scale automatiquement, même sans `-Dxalvulkan.compose=true` (profil « Performance (Vulkan) » du pack, mode graphique OpenGL).## 0.13.0
 
 - **Render scale réel (XALVULKAN_SCALE < 1)** : quand l'upscale Vulkan est actif, le framebuffer OpenGL du jeu est réellement réduit (`WindowMixin` sur `getScreenWidth`/`getScreenHeight` + redimensionnement du framebuffer principal via `Minecraft.resizeDisplay()`/`resizeGui()`), ce qui fait rendre moins de pixels à Minecraft/Sodium/Voxy → **gain de FPS réel**. La frame réduite est lue puis agrandie en Vulkan (EASU compute + RCAS) vers la swapchain pleine résolution. L'ancienne passe de downscale Vulkan (inutile) est supprimée.
 - **Composition 1:1 ignorée par défaut** : quand `XALVULKAN_SCALE` vaut 1.0 et que `-Dxalvulkan.compose.force=true` n'est pas fourni, la composition GL → Vulkan n'est plus démarrée (copie complète par frame sans gain) : le flip OpenGL natif est conservé, aucun coût FPS. La composition ne s'active donc que pour l'upscale (ou en mode démo/forcé).

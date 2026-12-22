@@ -151,9 +151,13 @@ public final class XalVulkan implements ClientModInitializer {
         return flag("xalvulkan.frame", "XALVULKAN_FRAME");
     }
 
-    /** Composition OpenGL → Vulkan (V3.2) : la frame du jeu passe par la swapchain Vulkan. */
+    /**
+     * Composition OpenGL → Vulkan (V3.2) : la frame du jeu passe par la swapchain
+     * Vulkan. Activée explicitement ou automatiquement dès qu'un render scale
+     * (XALVULKAN_SCALE < 1) est demandé, même sans drapeau compose.
+     */
     private static boolean composeDemo() {
-        return flag("xalvulkan.compose", "XALVULKAN_COMPOSE");
+        return flag("xalvulkan.compose", "XALVULKAN_COMPOSE") || renderScale() < 0.99f;
     }
 
     /** Force la composition 1:1 malgré l\'absence d\'effet (`-Dxalvulkan.compose.force=true`). */
