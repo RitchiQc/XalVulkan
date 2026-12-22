@@ -46,6 +46,8 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile long frameCount;
     private static volatile boolean gameVsync = true;
     private static volatile long fpsWindowStart;
+    private static volatile boolean upscaleActive;
+    private static volatile boolean resizeRequested;
     private static volatile boolean tickHandled;
 
     @Override
@@ -99,16 +101,25 @@ public final class XalVulkan implements ClientModInitializer {
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
             } else if (composeDemo()) {
-                activeMode = MODE_COMPOSE;
                 float renderScale = renderScale();
-                if (renderScale < 0.99f) {
-                    LOG.warn("Upscale expérimental x" + renderScale
-                            + " : qualité dégradée (le jeu rend toujours en pleine résolution, aucun gain de FPS)."
-                            + " Utiliser XALVULKAN_SCALE=0.75 au minimum, ou 1.0 pour une image intacte.");
+                boolean upscale = renderScale < 0.99f;
+                if (!upscale && !composeForced()) {
+                    // Composition 1:1 = copie complète par frame sans aucun gain : on laisse
+                    // le flip OpenGL natif (aucun coût FPS).
+                    LOG.info("Rendu V3.2 : composition 1:1 sans effet ignorée : rendu OpenGL natif (aucun coût FPS)"
+                            + " (-Dxalvulkan.compose.force=true pour la forcer)");
+                } else {
+                    activeMode = MODE_COMPOSE;
+                    frameCompositor = FrameCompositor.create(context, swapchain, renderScale, renderSharpen());
+                    LOG.info("Rendu V3.2 : " + frameCompositor.describe());
+                    LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
+                    if (upscale) {
+                        upscaleActive = true;
+                        resizeRequested = true;
+                        LOG.info("Render scale x" + renderScale
+                                + " : framebuffer GL réduit, upscale Vulkan actif");
+                    }
                 }
-                frameCompositor = FrameCompositor.create(context, swapchain, renderScale, renderSharpen());
-                LOG.info("Rendu V3.2 : " + frameCompositor.describe());
-                LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
             } else if (frameDemo()) {
                 activeMode = MODE_FRAME;
                 triangleRenderer = TriangleRenderer.create(context, swapchain);
@@ -119,7 +130,7 @@ public final class XalVulkan implements ClientModInitializer {
                 LOG.info("Swapchain V2 : présentation de démonstration désactivée "
                         + "(-Dxalvulkan.demoSwapchain=true pour la vider, "
                         + "-Dxalvulkan.frame=true pour le triangle V3, "
-                        + "-Dxalvulkan.compose=true pour la composition V3.2)");
+                        + "-Dxalvulkan.compose=true + XALVULKAN_SCALE<1 pour la composition/upscale V3.2)");
             }
         } catch (Throwable error) {
             LOG.warn("Swapchain V2 indisponible : " + describe(error));
@@ -143,6 +154,23 @@ public final class XalVulkan implements ClientModInitializer {
     /** Composition OpenGL → Vulkan (V3.2) : la frame du jeu passe par la swapchain Vulkan. */
     private static boolean composeDemo() {
         return flag("xalvulkan.compose", "XALVULKAN_COMPOSE");
+    }
+
+    /** Force la composition 1:1 malgré l\'absence d\'effet (`-Dxalvulkan.compose.force=true`). */
+    private static boolean composeForced() {
+        return flag("xalvulkan.compose.force", "XALVULKAN_COMPOSE_FORCE");
+    }
+
+    /** Render scale effectif du framebuffer GL du jeu (1.0 si l\'upscale Vulkan est inactif). */
+    public static float framebufferScale() {
+        return upscaleActive ? renderScale() : 1.0f;
+    }
+
+    /** Consommé par MinecraftMixin : force un redimensionnement du framebuffer principal. */
+    public static boolean consumeResizeRequest() {
+        boolean requested = resizeRequested;
+        resizeRequested = false;
+        return requested;
     }
 
     /**

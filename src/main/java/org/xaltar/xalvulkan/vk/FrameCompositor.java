@@ -175,6 +175,8 @@ public final class FrameCompositor implements AutoCloseable {
     private final Swapchain swapchain;
     private final int width;
     private final int height;
+    private final int renderWidth;
+    private final int renderHeight;
     private final long renderPass;
     private final long[] swapchainViews;
     private final long[] framebuffers;
@@ -191,7 +193,7 @@ public final class FrameCompositor implements AutoCloseable {
     private final long pipelineLayout;
     private final long pipeline;
     private final float sharpen;
-    private final Scaled scaled;
+    private final EasuStage easu;
     private final Readback readback;
     private final Sync sync;
     private boolean closed;
@@ -215,7 +217,9 @@ public final class FrameCompositor implements AutoCloseable {
             long pipelineLayout,
             long pipeline,
             float sharpen,
-            Scaled scaled) {
+            int renderWidth,
+            int renderHeight,
+            EasuStage easu) {
         this.context = context;
         this.swapchain = swapchain;
         this.width = swapchain.width();
@@ -236,8 +240,10 @@ public final class FrameCompositor implements AutoCloseable {
         this.pipelineLayout = pipelineLayout;
         this.pipeline = pipeline;
         this.sharpen = sharpen;
-        this.scaled = scaled;
-        this.readback = Readback.create(this.width, this.height);
+        this.renderWidth = renderWidth;
+        this.renderHeight = renderHeight;
+        this.easu = easu;
+        this.readback = Readback.create(this.renderWidth, this.renderHeight);
         this.sync = createSync(context.device(), swapchain.images().length);
     }
 
@@ -273,21 +279,6 @@ public final class FrameCompositor implements AutoCloseable {
         }
     }
 
-    /** Cible de rendu interne réduite et pipeline de downscale (upscaling V4). */
-    private record Scaled(
-            float factor,
-            int width,
-            int height,
-            long image,
-            long memory,
-            long view,
-            long framebuffer,
-            long renderPass,
-            long pipeline,
-            long descriptorSet,
-            EasuStage easu) {
-    }
-
     public static FrameCompositor create(VulkanContext context, Swapchain swapchain) {
         return create(context, swapchain, 1.0f, 0.5f);
     }
@@ -300,6 +291,9 @@ public final class FrameCompositor implements AutoCloseable {
         VkDevice device = context.device();
         int width = swapchain.width();
         int height = swapchain.height();
+        boolean upscale = scale < 0.99f;
+        int renderWidth = upscale ? Math.max(1, Math.round(width * scale)) : width;
+        int renderHeight = upscale ? Math.max(1, Math.round(height * scale)) : height;
         long renderPass = VK_NULL_HANDLE;
         long[] swapchainViews = new long[swapchain.images().length];
         long[] framebuffers = new long[swapchain.images().length];
@@ -313,40 +307,40 @@ public final class FrameCompositor implements AutoCloseable {
         long descriptorSet = VK_NULL_HANDLE;
         long pipelineLayout = VK_NULL_HANDLE;
         long pipeline = VK_NULL_HANDLE;
-        Scaled scaled = null;
+        EasuStage easu = null;
         try (MemoryStack stack = stackPush()) {
             renderPass = createRenderPass(device, swapchain.format(), stack);
             for (int index = 0; index < framebuffers.length; index++) {
                 swapchainViews[index] = createImageView(device, swapchain.images()[index], swapchain.format(), stack);
                 framebuffers[index] = createFramebuffer(device, renderPass, swapchainViews[index], width, height, stack);
             }
-            image = createImage(device, width, height, stack);
+            image = createImage(device, renderWidth, renderHeight, stack);
             imageMemory = allocateImageMemory(context, image, stack);
             imageView = createImageView(device, image, VK_FORMAT_R8G8B8A8_UNORM, stack);
             sampler = createSampler(device, stack);
-            staging = createStaging(context, width * height * BYTES_PER_PIXEL, stack);
+            staging = createStaging(context, renderWidth * renderHeight * BYTES_PER_PIXEL, stack);
             descriptorSetLayout = createDescriptorSetLayout(device, stack);
             descriptorPool = createDescriptorPool(device, stack);
             descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
             writeDescriptorSet(device, descriptorSet, imageView, sampler, stack);
             pipelineLayout = createPipelineLayout(device, descriptorSetLayout, stack);
             // Avec upscale, la passe d'affichage lit une cible déjà à l'endroit : UV directs + RCAS.
-            boolean upscale = scale < 0.99f;
             pipeline = createPipeline(device, renderPass, pipelineLayout,
                     upscale ? VERTEX_SHADER_DIRECT : VERTEX_SHADER,
                     upscale ? RCAS_FRAGMENT_SHADER : FRAGMENT_SHADER,
                     stack);
-            if (scale < 0.99f) {
-                scaled = createScaled(device, context, descriptorPool, descriptorSetLayout, pipelineLayout,
-                        sampler, width, height, scale, stack);
+            if (upscale) {
+                easu = EasuStage.create(context, sampler, imageView, renderWidth, renderHeight,
+                        width, height, descriptorPool, descriptorSetLayout);
             }
             return new FrameCompositor(context, swapchain, renderPass, swapchainViews, framebuffers,
                     image, imageMemory, imageView, sampler,
                     staging.buffer(), staging.memory(), staging.view(),
-                    descriptorSetLayout, descriptorPool, descriptorSet, pipelineLayout, pipeline, sharpen, scaled);
+                    descriptorSetLayout, descriptorPool, descriptorSet, pipelineLayout, pipeline, sharpen,
+                    renderWidth, renderHeight, easu);
         } catch (Throwable error) {
-            if (scaled != null) {
-                destroyScaled(device, scaled);
+            if (easu != null) {
+                easu.close();
             }
             if (pipeline != VK_NULL_HANDLE) {
                 vkDestroyPipeline(device, pipeline, null);
@@ -746,38 +740,45 @@ public final class FrameCompositor implements AutoCloseable {
         try {
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
             state.applyClean();
-            GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
+            GL11.glReadPixels(0, 0, renderWidth, renderHeight, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, stagingView);
         } finally {
             state.restore();
         }
     }
 
-    /** Lecture PBO optionnelle (désactivée par défaut, voir {@link Readback}). */
+    /** Lecture PBO asynchrone (active par défaut, voir {@link Readback}). */
     static boolean pboEnabled() {
         return Readback.enabled();
     }    /**
-     * Double tampon de PBO, uniquement sur demande explicite
-     * ({@code -Dxalvulkan.pbo=true} ou {@code XALVULKAN_PBO=true}). Désactivé par
-     * défaut : sur certains pilotes (AMD), le mappage du PBO renvoie une image
-     * incomplète (bandes de bruit) et la composition se fige. Même activé, la copie
-     * est protégée par une barrière GL et un mappage non signalé retombe sur la
-     * lecture synchrone au lieu de bloquer le thread de rendu.
+     * Lecture PBO asynchrone (active par défaut, {@code -Dxalvulkan.pbo=false} pour la
+     * couper) : anneau de 3 PBO avec une barrière GL par PBO. On mappe le PBO le plus
+     * récent déjà signalé ; sinon on attend brièvement la barrière la plus ancienne puis
+     * on mappe (blocage borné sur la copie PBO, comme en 0.11.1) au lieu de retomber sur
+     * une lecture synchrone qui coûte un flush complet à haut FPS. Jamais de mappage
+     * partiel : l'état GL de pack est sauvegardé/restauré.
      */
     private static final class Readback implements AutoCloseable {
-        private static final int COUNT = 2;
+        private static final int COUNT = 3;
+        private static final long FENCE_WAIT_NS = 2_000_000L;
         private final int[] buffers = new int[COUNT];
+        private final long[] fences = new long[COUNT];
         private int frame;
         private long size;
         private boolean created;
         private boolean available;
-        private long pendingSync;
 
+        /** Active par défaut ; {@code false}, {@code 0}, {@code off} ou {@code no} désactivent. */
         static boolean enabled() {
             String value = System.getProperty("xalvulkan.pbo");
             if (value == null) {
                 value = System.getenv("XALVULKAN_PBO");
             }
-            return value != null && Boolean.parseBoolean(value.trim());
+            if (value == null || value.isBlank()) {
+                return true;
+            }
+            String normalized = value.trim().toLowerCase();
+            return !(normalized.equals("false") || normalized.equals("0")
+                    || normalized.equals("off") || normalized.equals("no"));
         }
 
         static Readback create(int width, int height) {
@@ -808,7 +809,7 @@ public final class FrameCompositor implements AutoCloseable {
             return readback;
         }
 
-        /** Renvoie vrai quand la frame précédente a été copiée dans {@code destination}. */
+        /** Renvoie vrai quand une frame précédente a été copiée dans {@code destination}. */
         boolean read(ByteBuffer destination, int width, int height) {
             if (!available) {
                 return false;
@@ -818,17 +819,28 @@ public final class FrameCompositor implements AutoCloseable {
                 try {
                     state.applyClean();
                     boolean copied = false;
-                    if (frame > 0 && signaled(pendingSync)) {
-                        copied = copyMapped(destination, buffers[(frame - 1) % COUNT]);
+                    int ready = readySlot();
+                    if (ready >= 0) {
+                        copied = copyMapped(destination, buffers[ready]);
+                    } else if (frame > 0) {
+                        // Aucune barrière signalée : attente bornée de la plus ancienne,
+                        // puis mappage (pas de repli sur un readPixels synchrone).
+                        int oldest = (frame - Math.min(frame, COUNT - 1)) % COUNT;
+                        long fence = fences[oldest];
+                        if (fence != 0L) {
+                            GL32.glClientWaitSync(fence, GL32.GL_SYNC_FLUSH_COMMANDS_BIT, FENCE_WAIT_NS);
+                        }
+                        copied = copyMapped(destination, buffers[oldest]);
                     }
-                    int current = buffers[frame % COUNT];
-                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, current);
+                    int current = frame % COUNT;
+                    GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, buffers[current]);
                     GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
                     GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
-                    if (pendingSync != 0L) {
-                        GL32.glDeleteSync(pendingSync);
+                    if (fences[current] != 0L) {
+                        GL32.glDeleteSync(fences[current]);
+                        fences[current] = 0L;
                     }
-                    pendingSync = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                    fences[current] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
                     frame++;
                     return copied;
                 } finally {
@@ -838,6 +850,17 @@ public final class FrameCompositor implements AutoCloseable {
                 available = false;
                 return false;
             }
+        }
+
+        /** Index du PBO le plus récent dont la barrière est signalée, ou {@code -1}. */
+        private int readySlot() {
+            for (int age = 1; age < COUNT && frame >= age; age++) {
+                int index = (frame - age) % COUNT;
+                if (signaled(fences[index])) {
+                    return index;
+                }
+            }
+            return -1;
         }
 
         /** Vrai si la copie GPU est terminée (barrière absente ou déjà signalée, sans attente). */
@@ -873,9 +896,11 @@ public final class FrameCompositor implements AutoCloseable {
         @Override
         public void close() {
             available = false;
-            if (pendingSync != 0L) {
-                GL32.glDeleteSync(pendingSync);
-                pendingSync = 0L;
+            for (int index = 0; index < COUNT; index++) {
+                if (fences[index] != 0L) {
+                    GL32.glDeleteSync(fences[index]);
+                    fences[index] = 0L;
+                }
             }
             if (created) {
                 created = false;
@@ -893,7 +918,7 @@ public final class FrameCompositor implements AutoCloseable {
         // le staging buffer et la texture intermédiaire ; on n'attend JAMAIS la
         // présentation (c'est elle qui plafonnait au taux de rafraîchissement).
         check(vkWaitForFences(device, sync.fence(), true, NO_TIMEOUT), "vkWaitForFences");
-        if (!readback.read(stagingView, width, height)) {
+        if (!readback.read(stagingView, renderWidth, renderHeight)) {
             readSync();
         }
         VkCommandBuffer commandBuffer = context.commandBuffer();
@@ -916,10 +941,9 @@ public final class FrameCompositor implements AutoCloseable {
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
             check(vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer");
             uploadFrame(stack, commandBuffer);
-            if (scaled != null) {
-                downscaleFrame(stack, commandBuffer);
-                scaled.easu().record(stack, commandBuffer, sharpen);
-                drawFrame(stack, commandBuffer, index, scaled.easu().outputDescriptorSet(), true);
+            if (easu != null) {
+                easu.record(stack, commandBuffer, sharpen);
+                drawFrame(stack, commandBuffer, index, easu.outputDescriptorSet(), true);
             } else {
                 drawFrame(stack, commandBuffer, index, descriptorSet, false);
             }
@@ -962,7 +986,7 @@ public final class FrameCompositor implements AutoCloseable {
                         .baseArrayLayer(0)
                         .layerCount(1))
                 .imageOffset(offset -> offset.x(0).y(0).z(0))
-                .imageExtent(extent -> extent.width(width).height(height).depth(1));
+                .imageExtent(extent -> extent.width(renderWidth).height(renderHeight).depth(1));
         vkCmdCopyBufferToImage(commandBuffer, stagingBuffer, image,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
 
@@ -972,7 +996,8 @@ public final class FrameCompositor implements AutoCloseable {
                 .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
                 .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         vkCmdPipelineBarrier(commandBuffer,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 0, null, null, barrier);
     }
 
@@ -1017,40 +1042,6 @@ public final class FrameCompositor implements AutoCloseable {
         vkCmdEndRenderPass(commandBuffer);
     }
 
-    /** Passe interne d'upscaling : la frame source est réduite dans la cible basse résolution. */
-    private void downscaleFrame(MemoryStack stack, VkCommandBuffer commandBuffer) {
-        VkClearValue.Buffer clear = VkClearValue.calloc(1, stack);
-        clear.get(0).color().float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 1.0f);
-        VkRenderPassBeginInfo renderPassInfo = VkRenderPassBeginInfo.calloc(stack)
-                .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
-                .renderPass(scaled.renderPass())
-                .framebuffer(scaled.framebuffer())
-                .renderArea(area -> area
-                        .offset(offset -> offset.x(0).y(0))
-                        .extent(extent -> extent.width(scaled.width()).height(scaled.height())))
-                .pClearValues(clear);
-        vkCmdBeginRenderPass(commandBuffer, renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, scaled.pipeline());
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
-                stack.longs(descriptorSet), null);
-        VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
-        viewport.get(0)
-                .x(0.0f)
-                .y(0.0f)
-                .width(scaled.width())
-                .height(scaled.height())
-                .minDepth(0.0f)
-                .maxDepth(1.0f);
-        vkCmdSetViewport(commandBuffer, 0, viewport);
-        VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
-        scissor.get(0)
-                .offset(offset -> offset.x(0).y(0))
-                .extent(extent -> extent.width(scaled.width()).height(scaled.height()));
-        vkCmdSetScissor(commandBuffer, 0, scissor);
-        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
-        vkCmdEndRenderPass(commandBuffer);
-    }
-
     private void presentFrame(MemoryStack stack, VkCommandBuffer commandBuffer, int index) {
         VkDevice device = context.device();
         VkQueue queue = context.graphicsQueue();
@@ -1084,11 +1075,11 @@ public final class FrameCompositor implements AutoCloseable {
     public String describe() {
         String base = "compositeur " + width + "x" + height + ", texture R8G8B8A8_UNORM "
                 + (width * height * BYTES_PER_PIXEL) + " octets par frame";
-        if (scaled == null) {
+        if (easu == null) {
             return base;
         }
-        return base + ", upscale " + scaled.factor() + " (rendu interne "
-                + scaled.width() + "x" + scaled.height() + " → " + width + "x" + height
+        return base + ", upscale (rendu " + renderWidth + "x" + renderHeight
+                + " → " + width + "x" + height
                 + ", EASU compute + RCAS, netteté " + sharpen + ")";
     }
 
@@ -1106,8 +1097,8 @@ public final class FrameCompositor implements AutoCloseable {
             vkDestroySemaphore(device, semaphore, null);
         }
         readback.close();
-        if (scaled != null) {
-            destroyScaled(device, scaled);
+        if (easu != null) {
+            easu.close();
         }
         vkDestroyPipeline(device, pipeline, null);
         vkDestroyPipelineLayout(device, pipelineLayout, null);
@@ -1127,90 +1118,6 @@ public final class FrameCompositor implements AutoCloseable {
             vkDestroyImageView(device, view, null);
         }
         vkDestroyRenderPass(device, renderPass, null);
-    }
-
-    private static long createScaledRenderPass(VkDevice device, MemoryStack stack) {
-        VkAttachmentDescription.Buffer attachment = VkAttachmentDescription.calloc(1, stack);
-        attachment.get(0)
-                .format(VK_FORMAT_R8G8B8A8_UNORM)
-                .samples(VK_SAMPLE_COUNT_1_BIT)
-                .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
-                .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
-                .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-                .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
-                .finalLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        VkAttachmentReference.Buffer reference = VkAttachmentReference.calloc(1, stack);
-        reference.get(0).attachment(0).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
-        subpass.get(0)
-                .pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS)
-                .colorAttachmentCount(1)
-                .pColorAttachments(reference);
-        VkRenderPassCreateInfo info = VkRenderPassCreateInfo.calloc(stack)
-                .sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
-                .pAttachments(attachment)
-                .pSubpasses(subpass);
-        LongBuffer out = stack.mallocLong(1);
-        check(vkCreateRenderPass(device, info, null, out), "vkCreateRenderPass (interne)");
-        return out.get(0);
-    }
-
-    private static long createScaledImage(VkDevice device, int width, int height, MemoryStack stack) {
-        VkImageCreateInfo info = VkImageCreateInfo.calloc(stack)
-                .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
-                .imageType(VK_IMAGE_TYPE_2D)
-                .format(VK_FORMAT_R8G8B8A8_UNORM)
-                .extent(extent -> extent.width(width).height(height).depth(1))
-                .mipLevels(1)
-                .arrayLayers(1)
-                .samples(VK_SAMPLE_COUNT_1_BIT)
-                .tiling(VK_IMAGE_TILING_OPTIMAL)
-                .usage(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
-                .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
-                .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
-        LongBuffer out = stack.mallocLong(1);
-        check(vkCreateImage(device, info, null, out), "vkCreateImage (interne)");
-        return out.get(0);
-    }
-
-    private static Scaled createScaled(
-            VkDevice device,
-            VulkanContext context,
-            long descriptorPool,
-            long descriptorSetLayout,
-            long pipelineLayout,
-            long sampler,
-            int width,
-            int height,
-            float factor,
-            MemoryStack stack) {
-        int scaledWidth = Math.max(1, Math.round(width * factor));
-        int scaledHeight = Math.max(1, Math.round(height * factor));
-        long renderPass = createScaledRenderPass(device, stack);
-        long image = createScaledImage(device, scaledWidth, scaledHeight, stack);
-        long memory = allocateImageMemory(context, image, stack);
-        long view = createImageView(device, image, VK_FORMAT_R8G8B8A8_UNORM, stack);
-        long framebuffer = createFramebuffer(device, renderPass, view, scaledWidth, scaledHeight, stack);
-        long descriptorSet = allocateDescriptorSet(device, descriptorPool, descriptorSetLayout, stack);
-        writeDescriptorSet(device, descriptorSet, view, sampler, stack);
-        long pipeline = createPipeline(device, renderPass, pipelineLayout, VERTEX_SHADER, FRAGMENT_SHADER, stack);
-        EasuStage easu = EasuStage.create(context, sampler, view, scaledWidth, scaledHeight,
-                width, height, descriptorPool, descriptorSetLayout);
-        return new Scaled(factor, scaledWidth, scaledHeight, image, memory, view, framebuffer,
-                renderPass, pipeline, descriptorSet, easu);
-    }
-
-    private static void destroyScaled(VkDevice device, Scaled scaled) {
-        if (scaled.easu() != null) {
-            scaled.easu().close();
-        }
-        vkDestroyPipeline(device, scaled.pipeline(), null);
-        vkDestroyFramebuffer(device, scaled.framebuffer(), null);
-        vkDestroyImageView(device, scaled.view(), null);
-        vkDestroyImage(device, scaled.image(), null);
-        vkFreeMemory(device, scaled.memory(), null);
-        vkDestroyRenderPass(device, scaled.renderPass(), null);
     }
 
     private static void check(int result, String operation) {

@@ -4,7 +4,8 @@
   "compatibilityLevel": "${mixin_compat}",
   "client": [
     "MinecraftMixin",
-    "FlipFrameMixin"
+    "FlipFrameMixin",
+    "WindowMixin"
   ],
   "injectors": {
     "defaultRequire": 1

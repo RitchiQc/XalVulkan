@@ -1,5 +1,9 @@
 # Changelog
-## 0.12.3
+## 0.13.0
+
+- **Render scale réel (XALVULKAN_SCALE < 1)** : quand l'upscale Vulkan est actif, le framebuffer OpenGL du jeu est réellement réduit (`WindowMixin` sur `getScreenWidth`/`getScreenHeight` + redimensionnement du framebuffer principal via `Minecraft.resizeDisplay()`/`resizeGui()`), ce qui fait rendre moins de pixels à Minecraft/Sodium/Voxy → **gain de FPS réel**. La frame réduite est lue puis agrandie en Vulkan (EASU compute + RCAS) vers la swapchain pleine résolution. L'ancienne passe de downscale Vulkan (inutile) est supprimée.
+- **Composition 1:1 ignorée par défaut** : quand `XALVULKAN_SCALE` vaut 1.0 et que `-Dxalvulkan.compose.force=true` n'est pas fourni, la composition GL → Vulkan n'est plus démarrée (copie complète par frame sans gain) : le flip OpenGL natif est conservé, aucun coût FPS. La composition ne s'active donc que pour l'upscale (ou en mode démo/forcé).
+- **Lecture PBO asynchrone par défaut** (`-Dxalvulkan.pbo=false`/`0`/`off`/`no` pour couper) : anneau de 3 PBO avec une barrière GL par PBO ; on mappe le PBO le plus récent déjà signalé, sinon on attend brièvement la barrière la plus ancienne puis on mappe (blocage borné sur la copie PBO) au lieu de retomber sur un `glReadPixels` synchrone qui coûtait un flush complet à haut FPS. État GL de pack sauvegardé/restauré, mappages partiels toujours refusés.## 0.12.3
 
 - **V-Sync du jeu respecté pour la présentation Vulkan** : `MinecraftMixin` transmet l'option V-Sync de Minecraft (`options.enableVsync()`) à `XalVulkan.onFirstTick`. V-Sync activé → swapchain en FIFO (cadencé sur l'écran) ; **V-Sync désactivé → mode non plafonné : IMMEDIATE d'abord** (aucune cadence écran, tearing possible, comme le swap interval 0 d'OpenGL), puis MAILBOX, puis FIFO en dernier recours. C'est ce qui manquait pour dépasser le taux de rafraîchissement : sur Windows, MAILBOX est émulé et reste cadencé, d'où le plafond encore présent en 0.12.2.
 - Override manuel toujours disponible : `-Dxalvulkan.present=mailbox|immediate|fifo` (`XALVULKAN_PRESENT`).

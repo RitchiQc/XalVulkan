@@ -16,6 +16,15 @@ public abstract class MinecraftMixin {
             Minecraft minecraft = (Minecraft) (Object) this;
             boolean vsync = minecraft.options.enableVsync().get();
             XalVulkan.onFirstTick(minecraft.getWindow().handle(), vsync);
+            if (XalVulkan.consumeResizeRequest()) {
+                // Render scale : le framebuffer principal est recréé à la taille réduite.
+                //? if <26.1 {
+                /*minecraft.resizeDisplay();
+                *///?}
+                //? if >=26.1 {
+                minecraft.resizeGui();
+                //?}
+            }
         }
     }
 }

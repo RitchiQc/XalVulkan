@@ -40,10 +40,14 @@ class FrameCompositorShaderTest {
     }
 
     @Test
-    void pboReadbackIsOptIn() {
+    void pboReadbackIsOnByDefault() {
         String previous = System.getProperty("xalvulkan.pbo");
         try {
+            System.clearProperty("xalvulkan.pbo");
+            assertTrue(FrameCompositor.pboEnabled());
             System.setProperty("xalvulkan.pbo", "false");
+            assertFalse(FrameCompositor.pboEnabled());
+            System.setProperty("xalvulkan.pbo", "off");
             assertFalse(FrameCompositor.pboEnabled());
             System.setProperty("xalvulkan.pbo", "true");
             assertTrue(FrameCompositor.pboEnabled());
