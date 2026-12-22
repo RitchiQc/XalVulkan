@@ -76,4 +76,20 @@ public final class SwapchainChoice {
             case "fifo", "vsync", "sync", "on", "1" -> "fifo";
             default -> "mailbox";
         };
+    }
+
+    /**
+     * Mode de présentation non plafonné quand le joueur a désactivé le V-Sync :
+     * IMMEDIATE d'abord (aucune cadence écran, tearing possible — comme le swap
+     * interval 0 d'OpenGL), puis MAILBOX (sans tearing), puis FIFO en dernier recours.
+     */
+    public static int chooseUncappedPresentMode(
+            List<Integer> available, int immediate, int mailbox, int fifo) {
+        if (available.contains(immediate)) {
+            return immediate;
+        }
+        if (available.contains(mailbox)) {
+            return mailbox;
+        }
+        return available.contains(fifo) || available.isEmpty() ? fifo : available.get(0);
     }}

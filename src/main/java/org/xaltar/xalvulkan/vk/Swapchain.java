@@ -85,7 +85,8 @@ public final class Swapchain implements AutoCloseable {
             int presentMode) {
     }
 
-    private static SurfaceOptions readSurface(VkPhysicalDevice physical, VkSurface surface, MemoryStack stack) {
+    private static SurfaceOptions readSurface(
+            VkPhysicalDevice physical, VkSurface surface, boolean vsync, MemoryStack stack) {
         VkSurfaceCapabilitiesKHR capabilities = VkSurfaceCapabilitiesKHR.calloc(stack);
         check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface.handle(), capabilities),
                 "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -124,8 +125,7 @@ public final class Swapchain implements AutoCloseable {
         if (format == null) {
             throw new IllegalStateException("aucun format de surface exploitable");
         }
-        int presentMode = SwapchainChoice.choosePresentMode(
-                modes, requestedPresentMode(), VK_PRESENT_MODE_FIFO_KHR);
+        int presentMode = selectPresentMode(modes, vsync);
         SwapchainChoice.Extent extent = SwapchainChoice.chooseExtent(
                 capabilities.currentExtent().width(), capabilities.currentExtent().height(),
                 capabilities.minImageExtent().width(), capabilities.minImageExtent().height(),
@@ -141,10 +141,15 @@ public final class Swapchain implements AutoCloseable {
     }
 
     public static Swapchain create(VulkanContext context, VkSurface surface) {
+        return create(context, surface, true);
+    }
+
+    /** {@code vsync} = option V-Sync du jeu : activee -> FIFO, desactivee -> non plafonne. */
+    public static Swapchain create(VulkanContext context, VkSurface surface, boolean vsync) {
         VkPhysicalDevice physical = context.physical();
         VkDevice device = context.device();
         try (MemoryStack stack = stackPush()) {
-            SurfaceOptions options = readSurface(physical, surface, stack);
+            SurfaceOptions options = readSurface(physical, surface, vsync, stack);
             // Une image de plus que le minimum : condition pour que MAILBOX depasse le
             // taux de rafraichissement (l'acquisition ne bloque plus sur la presentation).
             int imageCount = Math.max(2, options.minImageCount() + 1);
@@ -333,7 +338,7 @@ public final class Swapchain implements AutoCloseable {
 
     public String describe() {
         return width + "x" + height + ", " + images.length + " images, format " + format
-                + ", mode de présentation " + presentMode;
+                + ", mode de présentation " + presentModeName(presentMode);
     }
 
     @Override
@@ -355,16 +360,35 @@ public final class Swapchain implements AutoCloseable {
             throw new IllegalStateException(operation + " a échoué (VkResult " + result + ")");
         }
     }
-
-    /** Mode de présentation demandé (`-Dxalvulkan.present=mailbox|immediate|fifo`). */
-    private static int requestedPresentMode() {
-        String value = System.getProperty("xalvulkan.present");
-        if (value == null) {
-            value = System.getenv("XALVULKAN_PRESENT");
+    /** Mode de présentation : override explicite, sinon option V-Sync du jeu. */
+    private static int selectPresentMode(List<Integer> modes, boolean vsync) {
+        String request = System.getProperty("xalvulkan.present");
+        if (request == null) {
+            request = System.getenv("XALVULKAN_PRESENT");
         }
-        return switch (SwapchainChoice.normalizePresent(value)) {
-            case "immediate" -> VK_PRESENT_MODE_IMMEDIATE_KHR;
-            case "fifo" -> VK_PRESENT_MODE_FIFO_KHR;
-            default -> VK_PRESENT_MODE_MAILBOX_KHR;
+        if (request != null && !request.isBlank()) {
+            return switch (SwapchainChoice.normalizePresent(request)) {
+                case "immediate" -> VK_PRESENT_MODE_IMMEDIATE_KHR;
+                case "fifo" -> VK_PRESENT_MODE_FIFO_KHR;
+                default -> SwapchainChoice.choosePresentMode(modes, VK_PRESENT_MODE_MAILBOX_KHR,
+                        VK_PRESENT_MODE_FIFO_KHR);
+            };
+        }
+        if (vsync) {
+            return VK_PRESENT_MODE_FIFO_KHR;
+        }
+        return SwapchainChoice.chooseUncappedPresentMode(modes,
+                VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_KHR);
+    }
+
+    /** Nom lisible du mode de présentation pour les journaux. */
+    private static String presentModeName(int presentMode) {
+        return switch (presentMode) {
+            case VK_PRESENT_MODE_IMMEDIATE_KHR -> "immediate (non plafonne, tearing possible)";
+            case VK_PRESENT_MODE_MAILBOX_KHR -> "mailbox (non plafonne, sans tearing)";
+            case VK_PRESENT_MODE_FIFO_KHR -> "fifo (V-Sync)";
+            case VK_PRESENT_MODE_FIFO_RELAXED_KHR -> "fifo relaxe";
+            default -> String.valueOf(presentMode);
         };
-    }}
+    }
+}

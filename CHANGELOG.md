@@ -1,5 +1,9 @@
 # Changelog
-## 0.12.2
+## 0.12.3
+
+- **V-Sync du jeu respecté pour la présentation Vulkan** : `MinecraftMixin` transmet l'option V-Sync de Minecraft (`options.enableVsync()`) à `XalVulkan.onFirstTick`. V-Sync activé → swapchain en FIFO (cadencé sur l'écran) ; **V-Sync désactivé → mode non plafonné : IMMEDIATE d'abord** (aucune cadence écran, tearing possible, comme le swap interval 0 d'OpenGL), puis MAILBOX, puis FIFO en dernier recours. C'est ce qui manquait pour dépasser le taux de rafraîchissement : sur Windows, MAILBOX est émulé et reste cadencé, d'où le plafond encore présent en 0.12.2.
+- Override manuel toujours disponible : `-Dxalvulkan.present=mailbox|immediate|fifo` (`XALVULKAN_PRESENT`).
+- Journaux plus explicites : `Options du jeu : V-Sync …`, `Swapchain V2 : … mode de présentation immediate (non plafonné, tearing possible)|mailbox|fifo`, et cadence mesurée toutes les 600 frames (`Rendu V3.2 : 600 frames composées …, N FPS`).## 0.12.2
 
 - **Composition non plafonnée au taux de rafraîchissement** : la boucle OpenGL → Vulkan ne se cale plus sur la présentation. La swapchain demande une image de plus que le minimum (`minImageCount + 1`, soit 3 images en pratique) pour que MAILBOX ne bloque plus à l'acquisition, et le compositeur possède sa propre synchronisation : une fence pour la composition GPU (attendue au début de la frame suivante) et un sémaphore « rendu fini » par image de swapchain. `vkQueueWaitIdle` et l'attente de fence après `vkQueuePresentKHR` sont supprimés.
 - **Acquisition sans gel** : si aucune image de swapchain n'est disponible, la frame est sautée sans bloquer le jeu (l'écran garde la dernière image présentée).

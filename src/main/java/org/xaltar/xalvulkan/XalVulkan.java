@@ -44,6 +44,8 @@ public final class XalVulkan implements ClientModInitializer {
     private static final String MODE_FRAME = "frame";
     private static volatile long frameStartNanos;
     private static volatile long frameCount;
+    private static volatile boolean gameVsync = true;
+    private static volatile long fpsWindowStart;
     private static volatile boolean tickHandled;
 
     @Override
@@ -75,8 +77,15 @@ public final class XalVulkan implements ClientModInitializer {
 
     /** Appelé au premier tick (la fenêtre GLFW existe) : surface, swapchain et présentation. */
     public static void onFirstTick(long glfwWindow) {
+        onFirstTick(glfwWindow, true);
+    }
+
+    /** {@code vsync} reflète l option V-Sync du jeu : désactivée → présentation non plafonnée. */
+    public static void onFirstTick(long glfwWindow, boolean vsync) {
         tickHandled = true;
         windowHandle = glfwWindow;
+        gameVsync = vsync;
+        LOG.info("Options du jeu : V-Sync " + (vsync ? "activé" : "désactivé"));
         if (context == null) {
             LOG.warn("Swapchain V2 ignorée : aucun contexte Vulkan");
             return;
@@ -85,7 +94,7 @@ public final class XalVulkan implements ClientModInitializer {
             LOG.info("Fenêtre GLFW : 0x" + Long.toHexString(glfwWindow));
             surface = VkSurface.create(context, glfwWindow);
             LOG.info("Surface Vulkan V2 : " + surface.description());
-            swapchain = Swapchain.create(context, surface);
+            swapchain = Swapchain.create(context, surface, gameVsync);
             LOG.info("Swapchain V2 : " + swapchain.describe());
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
@@ -192,8 +201,13 @@ public final class XalVulkan implements ClientModInitializer {
             try {
                 compositor.captureAndPresent();
                 long count = ++frameCount;
-                if (count % 600 == 0) {
-                    LOG.info("Rendu V3.2 : " + count + " frames composées (OpenGL → Vulkan)");
+                if (count % 600 == 1) {
+                    fpsWindowStart = System.nanoTime();
+                } else if (count % 600 == 0) {
+                    double seconds = (System.nanoTime() - fpsWindowStart) / 1_000_000_000.0;
+                    long fps = seconds > 0 ? Math.round(600 / seconds) : 0;
+                    LOG.info("Rendu V3.2 : " + count + " frames composées (OpenGL → Vulkan), "
+                            + fps + " FPS");
                 }
                 return true;
             } catch (Throwable error) {
@@ -272,7 +286,7 @@ public final class XalVulkan implements ClientModInitializer {
                 swapchain.close();
                 swapchain = null;
             }
-            swapchain = Swapchain.create(currentContext, surface);
+            swapchain = Swapchain.create(currentContext, surface, gameVsync);
             LOG.info("Redimensionnement : " + width + "x" + height + " → swapchain "
                     + swapchain.width() + "x" + swapchain.height());
             if (MODE_COMPOSE.equals(mode)) {

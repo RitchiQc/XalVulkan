@@ -13,7 +13,9 @@ public abstract class MinecraftMixin {
     @Inject(method = "tick", at = @At("HEAD"))
     private void xalvulkan$onTick(CallbackInfo info) {
         if (!XalVulkan.isTickHandled()) {
-            XalVulkan.onFirstTick(((Minecraft) (Object) this).getWindow().handle());
+            Minecraft minecraft = (Minecraft) (Object) this;
+            boolean vsync = minecraft.options.enableVsync().get();
+            XalVulkan.onFirstTick(minecraft.getWindow().handle(), vsync);
         }
     }
 }

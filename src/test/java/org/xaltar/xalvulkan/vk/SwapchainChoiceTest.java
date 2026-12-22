@@ -72,4 +72,18 @@ class SwapchainChoiceTest {
         assertEquals("immediate", SwapchainChoice.normalizePresent("uncapped"));
         assertEquals("fifo", SwapchainChoice.normalizePresent("vsync"));
         assertEquals("mailbox", SwapchainChoice.normalizePresent("inconnu"));
+    }
+
+    @Test
+    void prefersImmediateThenMailboxWhenVsyncIsOff() {
+        assertEquals(IMMEDIATE,
+                SwapchainChoice.chooseUncappedPresentMode(List.of(FIFO, MAILBOX, IMMEDIATE),
+                        IMMEDIATE, MAILBOX, FIFO));
+        assertEquals(MAILBOX,
+                SwapchainChoice.chooseUncappedPresentMode(List.of(FIFO, MAILBOX),
+                        IMMEDIATE, MAILBOX, FIFO));
+        assertEquals(FIFO, SwapchainChoice.chooseUncappedPresentMode(List.of(FIFO),
+                IMMEDIATE, MAILBOX, FIFO));
+        assertEquals(FIFO, SwapchainChoice.chooseUncappedPresentMode(List.of(),
+                IMMEDIATE, MAILBOX, FIFO));
     }}
