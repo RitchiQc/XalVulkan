@@ -45,12 +45,25 @@ public final class GlslToSpirv {
     /** Compile un shader GLSL d'OpenGL en SPIR-V utilisable par Vulkan (cache mémoire par source). */
     public static byte[] compile(String name, boolean vertex, String source) {
         String normalized = normalizeVersion(source);
-        String key = name + '|' + (vertex ? 'v' : 'f') + '|' + normalized;
+        return memoize(cacheKey(name, vertex, normalized),
+                () -> ShaderCompiler.compile(name, stage(vertex), normalized));
+    }
+
+    /** Clé de cache d'un shader : nom + étage + source normalisée. */
+    static String cacheKey(String name, boolean vertex, String source) {
+        return name + '|' + (vertex ? 'v' : 'f') + '|' + source;
+    }
+
+    /**
+     * Mémoïse le résultat de {@code compiler} par clé (copies défensives : le cache n'est
+     * jamais exposé mutable). Si la compilation échoue, rien n'est mis en cache.
+     */
+    static byte[] memoize(String key, java.util.function.Supplier<byte[]> compiler) {
         byte[] cached = SPIRV_CACHE.get(key);
         if (cached != null) {
             return cached.clone();
         }
-        byte[] spirv = ShaderCompiler.compile(name, stage(vertex), normalized);
+        byte[] spirv = compiler.get();
         SPIRV_CACHE.put(key, spirv.clone());
         return spirv;
     }

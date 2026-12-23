@@ -58,14 +58,24 @@ class NativeFoundationTest {
 
     @Test
     void glsl_compilation_is_cached_by_source() {
-        String source = "#version 330 core\nvoid main() { gl_Position = vec4(0.0); }";
-        byte[] first = GlslToSpirv.compile("cache.test.vert", true, source);
-        byte[] second = GlslToSpirv.compile("cache.test.vert", true, source);
-        assertTrue(first.length > 0);
+        java.util.concurrent.atomic.AtomicInteger compilations = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Supplier<byte[]> compiler = () -> {
+            compilations.incrementAndGet();
+            return new byte[] {1, 2, 3};
+        };
+        byte[] first = GlslToSpirv.memoize("test|cache|source", compiler);
+        byte[] second = GlslToSpirv.memoize("test|cache|source", compiler);
+        assertEquals(1, compilations.get());
         assertArrayEquals(first, second);
         assertFalse(first == second);
-        first[0] = 0;
-        assertNotEquals(first[0], GlslToSpirv.compile("cache.test.vert", true, source)[0]);
+        first[0] = 9;
+        assertEquals((byte) 1, GlslToSpirv.memoize("test|cache|source", compiler)[0]);
+        assertEquals("cache.test.vert|v|src", GlslToSpirv.cacheKey("cache.test.vert", true, "src"));
+        assertEquals("shader|f|src", GlslToSpirv.cacheKey("shader", false, "src"));
+        assertThrows(IllegalStateException.class, () -> GlslToSpirv.memoize("test|cache|echec", () -> {
+            throw new IllegalStateException("compilation impossible");
+        }));
+        assertEquals(1, compilations.get());
     }
 
     @Test

@@ -1,4 +1,8 @@
 # Changelog
+## 0.15.13
+
+- **Correctif CI (0.15.12 n'a pas été publiée)** : le test `glsl_compilation_is_cached_by_source` appelait shaderc ; les natives `lwjgl-shaderc` du projet sont Windows-only, d'où un `UnsatisfiedLinkError` sur le runner Linux. Le cache est maintenant testé sans natives : `GlslToSpirv.memoize(clé, supplier)` et `GlslToSpirv.cacheKey(nom, vertex, source)` (compteur d'appels, copies défensives, échec de compilation non mis en cache).
+
 ## 0.15.12
 
 - **Localisation du plafond à 60 FPS** : `présent 0.06 ms` dans le log 0.15.11 montre que `vkQueuePresentKHR` ne bloque pas — c'est `vkAcquireNextImageKHR` qui attend la libération d'une image de swapchain. Instrumentation ajoutée : `acquireNanos()` et `frameNanos()` (durée totale de `renderAndPresent`), loguées dans la ligne de cadence : `…, acquire 16.55 ms, présent 0.06 ms, frame 16.71 ms, phase 11/16, phases des 4 dernières frames 9,10,11,11`.
