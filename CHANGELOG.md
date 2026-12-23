@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.2 (Phase 2.1 - correctif upload des sprites)
+
+- **Offsets de `NativeImage.Format` en bits** : `writeToTexture(NativeImage)` lisait les canaux avec des offsets pris pour des octets (`IndexOutOfBoundsException` au premier sprite, declenchant un repli OpenGL puis un crash de mix de ressources). L'extraction se fait desormais via `NativeImage.getPixel(x, y)` (sans copie de l'image entiere) ; `convertPixels` (variante ByteBuffer) applique `>> 3`.
+- **Repli OpenGL plus propre** : apres `Blaze.fail()`, l'etat GPU statique de `RenderSystem` (UBO + `DynamicUniforms` + `SamplerCache`) est re-heberge sur le device GL restaure, evitant le crash `ClassCastException` de `GlCommandEncoder`.
+- Nouveau test `BlazePixelsTest` (2 tests).
 ## 0.19.1 (Phase 2.1 - correctifs chargement)
 
 - **Uploads de textures** : `writeToTexture(GpuTexture, NativeImage, ...)` lit desormais directement la memoire native (`NativeImage.getPointer()`) au lieu de copier l'image entiere via `getPixels()` a chaque sienne (l'atlas etait recopie entierement pour chaque sprite).

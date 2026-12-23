@@ -593,47 +593,37 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
-    /** Extrait un rectangle d'une NativeImage (ARGB) vers RGBA8 ou RED8. */
-    private static ByteBuffer argbPixels(NativeImage image, int sourceX, int sourceY, int width, int height,
+    /** Extrait un rectangle d'une NativeImage vers RGBA8 ou RED8 (lecture pixel par pixel, sans copie globale). */
+    static ByteBuffer argbPixels(NativeImage image, int sourceX, int sourceY, int width, int height,
             int bpp) {
-        NativeImage.Format format = image.format();
-        int components = Math.max(1, format.components());
-        int stride = image.getWidth() * components;
-        ByteBuffer src = org.lwjgl.system.MemoryUtil.memByteBuffer(image.getPointer(),
-                stride * image.getHeight());
         ByteBuffer out = ByteBuffer.allocateDirect(width * height * bpp);
         for (int row = 0; row < height; row++) {
-            int rowBase = (sourceY + row) * stride + sourceX * components;
             for (int col = 0; col < width; col++) {
-                putPixel(src, rowBase + col * components, format, out, bpp);
+                int argb = image.getPixel(sourceX + col, sourceY + row);
+                if (bpp == 4) {
+                    out.put((byte) (argb >> 16)).put((byte) (argb >> 8)).put((byte) argb)
+                            .put((byte) (argb >>> 24));
+                } else {
+                    out.put((byte) (argb >> 16));
+                }
             }
         }
         out.flip();
         return out;
     }
 
-    private static void putPixel(ByteBuffer src, int base, NativeImage.Format format, ByteBuffer out, int bpp) {
-        int lum = format.hasLuminance() ? src.get(base + format.luminanceOffset()) & 0xFF : 0;
-        int r = format.hasRed() ? src.get(base + format.redOffset()) & 0xFF : lum;
-        if (bpp == 4) {
-            int g = format.hasGreen() ? src.get(base + format.greenOffset()) & 0xFF : lum;
-            int b = format.hasBlue() ? src.get(base + format.blueOffset()) & 0xFF : lum;
-            int a = format.hasAlpha() ? src.get(base + format.alphaOffset()) & 0xFF : 255;
-            out.put((byte) r).put((byte) g).put((byte) b).put((byte) a);
-        } else {
-            out.put((byte) r);
-        }
-    }
-
-    /** Convertit des pixels au format NativeImage donne vers RGBA8 ou RED8. */
+    /** Convertit des pixels au format NativeImage donne vers RGBA8 ou RED8 (offsets de Format en bits). */
     private static ByteBuffer convertPixels(ByteBuffer data, NativeImage.Format format, int width, int height,
             int bpp) {
         int components = Math.max(1, format.components());
         ByteBuffer src = data.duplicate();
         int base = src.position();
-        if (components == 4 && format.hasRed() && format.hasGreen() && format.hasBlue()
-                && format.redOffset() == 0 && format.greenOffset() == 1 && format.blueOffset() == 2
-                && format.hasAlpha() && format.alphaOffset() == 3) {
+        int redShift = format.hasRed() ? format.redOffset() >> 3 : -1;
+        int greenShift = format.hasGreen() ? format.greenOffset() >> 3 : -1;
+        int blueShift = format.hasBlue() ? format.blueOffset() >> 3 : -1;
+        int lumShift = format.hasLuminance() ? format.luminanceOffset() >> 3 : -1;
+        int alphaShift = format.hasAlpha() ? format.alphaOffset() >> 3 : -1;
+        if (components == 4 && redShift == 0 && greenShift == 1 && blueShift == 2 && alphaShift == 3) {
             byte[] copy = new byte[width * height * 4];
             src.get(copy);
             if (bpp == 4) {
@@ -649,12 +639,12 @@ final class VkBlazeEncoder implements CommandEncoder {
         ByteBuffer out = ByteBuffer.allocateDirect(width * height * bpp);
         for (int i = 0; i < width * height; i++) {
             int p = base + i * components;
-            int lum = format.hasLuminance() ? src.get(p + format.luminanceOffset()) & 0xFF : 0;
-            int r = format.hasRed() ? src.get(p + format.redOffset()) & 0xFF : lum;
+            int lum = lumShift >= 0 ? src.get(p + lumShift) & 0xFF : 0;
+            int r = redShift >= 0 ? src.get(p + redShift) & 0xFF : lum;
             if (bpp == 4) {
-                int g = format.hasGreen() ? src.get(p + format.greenOffset()) & 0xFF : lum;
-                int b = format.hasBlue() ? src.get(p + format.blueOffset()) & 0xFF : lum;
-                int a = format.hasAlpha() ? src.get(p + format.alphaOffset()) & 0xFF : 255;
+                int g = greenShift >= 0 ? src.get(p + greenShift) & 0xFF : lum;
+                int b = blueShift >= 0 ? src.get(p + blueShift) & 0xFF : lum;
+                int a = alphaShift >= 0 ? src.get(p + alphaShift) & 0xFF : 255;
                 out.put((byte) r).put((byte) g).put((byte) b).put((byte) a);
             } else {
                 out.put((byte) r);

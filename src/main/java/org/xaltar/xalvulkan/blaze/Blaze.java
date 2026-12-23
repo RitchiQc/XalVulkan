@@ -124,7 +124,7 @@ public final class Blaze {
                 if (field.get(null) instanceof GpuBufferSlice slice) {
                     GpuBuffer buffer = slice.buffer();
                     if (buffer != null && !(buffer instanceof BlazeResources.BlazeBuffer)) {
-                        GpuBuffer fresh = vkDevice.createBuffer(() -> "XalVulkan RenderSystem UBO",
+                        GpuBuffer fresh = RenderSystem.getDevice().createBuffer(() -> "XalVulkan RenderSystem UBO",
                                 buffer.usage(), buffer.size());
                         field.set(null, fresh.slice(slice.offset(), slice.length()));
                     }
@@ -193,6 +193,14 @@ public final class Blaze {
         active = false;
         LOG.warn("Blaze3D Vulkan interrompu, retour OpenGL : " + error);
         restoreGl();
+        try {
+            rehomeRenderSystemState();
+            if (RenderSystem.getSamplerCache() != null) {
+                RenderSystem.getSamplerCache().initialize();
+            }
+        } catch (Throwable rehomeError) {
+            LOG.warn("Blaze3D Vulkan : re-hebergement OpenGL impossible : " + rehomeError);
+        }
         if (wasActive) {
             resizePending = true;
         }
