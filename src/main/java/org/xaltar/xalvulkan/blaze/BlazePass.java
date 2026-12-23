@@ -24,6 +24,8 @@ import static org.lwjgl.vulkan.VK10.*;
  * haut-gauche (comme Blaze3D), descripteurs mis à jour à la demande avant chaque draw.
  */
 final class BlazePass implements RenderPass {
+    private static final org.xaltar.xallib.log.XalLog LOG =
+            org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private final VkBlazeEncoder enc;
     private final VkCommandBuffer cmd;
     private final int width;
@@ -86,12 +88,15 @@ final class BlazePass implements RenderPass {
     }
 
     private void pipelineStep(RenderPipeline renderPipeline) {
+        long startNanos = System.nanoTime();
         BlazePipelines.Pipeline next = BlazePipelines.pipeline(enc.context(),
                 enc.currentRenderPassHandle(), colorFormat, depthFormat, renderPipeline);
         if (next == pipeline) {
             return;
         }
         pipeline = next;
+        LOG.info("Blaze3D Vulkan : pipeline " + renderPipeline.getLocation() + " compile en "
+                + (System.nanoTime() - startNanos) / 1_000_000 + " ms");
         set = enc.descriptorSet(pipeline);
         views.clear();
         samplers.clear();

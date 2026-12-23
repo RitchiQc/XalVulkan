@@ -19,6 +19,11 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Encodeur Blaze3D Vulkan : un command buffer primaire par frame, soumis a presentTexture (swapchain XalVulkan). Layouts suivis par image, cache render passes / framebuffers / sets, uploads staging, mipmaps, copies, captures. */
 final class VkBlazeEncoder implements CommandEncoder {
+    private static final org.xaltar.xallib.log.XalLog LOG =
+            org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
+    private int passCount;
+    private int uploadCount;
+    private int presentCount;
     private final VkBlazeDevice device;
     private final VulkanContext context;
     private final VkDevice vk;
@@ -379,6 +384,10 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     private RenderPass beginPass(GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth) {
+        if (passCount++ == 0) {
+            LOG.info("Blaze3D Vulkan : premiere render pass " + colorView.getWidth(0) + "x"
+                    + colorView.getHeight(0));
+        }
         BlazeTextures.BlazeTextureView cv = (BlazeTextures.BlazeTextureView) colorView;
         BlazeTextures.BlazeTexture ct = cv.texture;
         BlazeTextures.BlazeTexture dt = null;
@@ -559,6 +568,10 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public void writeToTexture(GpuTexture texture, NativeImage image, int mipLevel, int depthOrLayer,
             int x, int y, int width, int height, int sourceX, int sourceY) {
+        if (uploadCount++ % 512 == 0) {
+            LOG.info("Blaze3D Vulkan : upload #" + uploadCount + " (" + width + "x" + height
+                    + ", mip " + mipLevel + ")");
+        }
         try {
             BlazeTextures.BlazeTexture target = (BlazeTextures.BlazeTexture) texture;
             upload(target, mipLevel, depthOrLayer, x, y, width, height,
@@ -583,23 +596,33 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Extrait un rectangle d'une NativeImage (ARGB) vers RGBA8 ou RED8. */
     private static ByteBuffer argbPixels(NativeImage image, int sourceX, int sourceY, int width, int height,
             int bpp) {
-        int[] pixels = image.getPixels();
-        int stride = image.getWidth();
+        NativeImage.Format format = image.format();
+        int components = Math.max(1, format.components());
+        int stride = image.getWidth() * components;
+        ByteBuffer src = org.lwjgl.system.MemoryUtil.memByteBuffer(image.getPointer(),
+                stride * image.getHeight());
         ByteBuffer out = ByteBuffer.allocateDirect(width * height * bpp);
         for (int row = 0; row < height; row++) {
-            int base = (sourceY + row) * stride + sourceX;
+            int rowBase = (sourceY + row) * stride + sourceX * components;
             for (int col = 0; col < width; col++) {
-                int argb = pixels[base + col];
-                if (bpp == 4) {
-                    out.put((byte) (argb >> 16)).put((byte) (argb >> 8)).put((byte) argb)
-                            .put((byte) (argb >>> 24));
-                } else {
-                    out.put((byte) (argb >> 16));
-                }
+                putPixel(src, rowBase + col * components, format, out, bpp);
             }
         }
         out.flip();
         return out;
+    }
+
+    private static void putPixel(ByteBuffer src, int base, NativeImage.Format format, ByteBuffer out, int bpp) {
+        int lum = format.hasLuminance() ? src.get(base + format.luminanceOffset()) & 0xFF : 0;
+        int r = format.hasRed() ? src.get(base + format.redOffset()) & 0xFF : lum;
+        if (bpp == 4) {
+            int g = format.hasGreen() ? src.get(base + format.greenOffset()) & 0xFF : lum;
+            int b = format.hasBlue() ? src.get(base + format.blueOffset()) & 0xFF : lum;
+            int a = format.hasAlpha() ? src.get(base + format.alphaOffset()) & 0xFF : 255;
+            out.put((byte) r).put((byte) g).put((byte) b).put((byte) a);
+        } else {
+            out.put((byte) r);
+        }
     }
 
     /** Convertit des pixels au format NativeImage donne vers RGBA8 ou RED8. */
@@ -665,6 +688,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
         }
         graveyard.add(staging);
+        if (graveyard.size() >= 64 && currentRenderPass == 0) {
+            submitAndWait();
+        }
         if (mip == 0 && texture.getMipLevels() > 1) {
             generateMips(texture);
         }
@@ -774,6 +800,9 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private void presentNow(GpuTextureView texture) {
+        if (presentCount++ == 0) {
+            LOG.info("Blaze3D Vulkan : premiere presentation");
+        }
         if (!(texture instanceof BlazeTextures.BlazeTextureView view)) {
             throw new IllegalArgumentException("vue etrangere au backend Vulkan");
         }

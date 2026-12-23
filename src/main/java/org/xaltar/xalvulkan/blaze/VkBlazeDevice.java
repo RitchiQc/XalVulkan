@@ -31,6 +31,9 @@ import java.util.function.Supplier;
  * déclenchent en attendant le repli OpenGL.
  */
 final class VkBlazeDevice implements GpuDevice {
+    private static final org.xaltar.xallib.log.XalLog LOG =
+            org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
+    private int textureCount;
     private final VulkanContext context;
     private final VkBlazeEncoder encoder;
     private boolean closed;
@@ -86,6 +89,9 @@ final class VkBlazeDevice implements GpuDevice {
     @Override
     public GpuTexture createTexture(String label, int usage, TextureFormat format,
             int width, int height, int depthOrLayers, int mipLevels) {
+        if (textureCount++ % 256 == 0) {
+            LOG.info("Blaze3D Vulkan : texture #" + textureCount + " " + label + " " + width + "x" + height);
+        }
         return new BlazeTextures.BlazeTexture(context, usage, label, format,
                 width, height, depthOrLayers, mipLevels);
     }

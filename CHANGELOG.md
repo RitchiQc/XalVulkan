@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.1 (Phase 2.1 - correctifs chargement)
+
+- **Uploads de textures** : `writeToTexture(GpuTexture, NativeImage, ...)` lit desormais directement la memoire native (`NativeImage.getPointer()`) au lieu de copier l'image entiere via `getPixels()` a chaque sienne (l'atlas etait recopie entierement pour chaque sprite).
+- **Recyclage des buffers de staging** : le lot d'uploads est soumis et libere tous les 64 envois (hors render pass), pour ne pas accumuler des milliers d'allocations Vulkan pendant le chargement initial.
+- **Traces de diagnostic** : premiere texture, uploads, compilation de pipeline (nom + duree), premiere render pass, premiere presentation.
 ## 0.19.0 (Phase 2.1 - installation dans initRenderer + gardes anti-crash)
 
 - **Installation au bon moment** : mixin `RenderSystemInitMixin` (config `xalvulkan.blaze.mixins.json`, chargee uniquement en 1.21.11) injecte a la fin de `RenderSystem.initRenderer`. Le `VkBlazeDevice` remplace `DEVICE` avant la creation de toute ressource GPU, et les buffers statiques de `RenderSystem` (`GpuBufferSlice`), `DynamicUniforms` ainsi que le `SamplerCache` sont re-heberges sur le device Vulkan (recherche par type, independante du mapping). Corrige le crash `buffer etranger au backend Vulkan`.
