@@ -72,6 +72,8 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile long nativeWindowStart;
     private static volatile long demoWindowStartNanos;
     private static volatile long demoWindowFrames;
+    /** Sondage du redimensionnement : une frame sur N (appel JNI GLFW évité entre-temps). */
+    private static final long RESIZE_POLL_FRAMES = 16L;
     private static volatile long nativeRetryAtNanos;
     private static volatile int nativeRetryAttempts;
     private static final int NATIVE_RETRY_LIMIT = 20;
@@ -122,8 +124,17 @@ public final class XalVulkan implements ClientModInitializer {
         }
     }
 
+    /**
+     * Options lues **une seule fois** à l'initialisation : {@code System.getProperty} /
+     * {@code System.getenv} (appel natif) ne doivent pas être interrogés dans le hook par frame.
+     */
+    private static final boolean NATIVE_REQUESTED = flag("xalvulkan.native", "XALVULKAN_NATIVE");
+    private static final boolean DEMO_SWAPCHAIN = flag("xalvulkan.demoSwapchain", "XALVULKAN_DEMO");
+    private static final boolean FRAME_DEMO = flag("xalvulkan.frame", "XALVULKAN_FRAME");
+    private static final boolean RESIZE_TEST = flag("xalvulkan.resizeTest", "XALVULKAN_RESIZETEST");
+
     private static boolean nativeRequested() {
-        return flag("xalvulkan.native", "XALVULKAN_NATIVE");
+        return NATIVE_REQUESTED;
     }
 
     /**
@@ -343,12 +354,12 @@ public final class XalVulkan implements ClientModInitializer {
      * que sur demande explicite.
      */
     private static boolean demoSwapchain() {
-        return flag("xalvulkan.demoSwapchain", "XALVULKAN_DEMO");
+        return DEMO_SWAPCHAIN;
     }
 
     /** Rendu d'un triangle Vulkan (V3) à la place de l'image du jeu, sur demande explicite. */
     private static boolean frameDemo() {
-        return flag("xalvulkan.frame", "XALVULKAN_FRAME");
+        return FRAME_DEMO;
     }
 
     /** État courant des shaders Iris (config/iris.properties), relu à chaque sondage. */
@@ -666,16 +677,24 @@ public final class XalVulkan implements ClientModInitializer {
         }
     }
 
-    /** Détecte un changement de taille de fenêtre et recrée swapchain + renderer. */
+    /**
+     * Détecte un changement de taille de fenêtre et recrée swapchain + renderer. Le sondage
+     * GLFW (appel JNI) n'a lieu qu'une frame sur {@value #RESIZE_POLL_FRAMES} : à 800+ FPS
+     * cela retire ~1 appel natif par frame du hook de présentation, sans retard perceptible
+     * (16 frames ≈ 20 ms à 800 FPS, 1 frame au pire si le FPS s'effondre).
+     */
     private static void maybeResize() {
         long window = windowHandle;
         if (window == 0L) {
             return;
         }
         try {
-            if (resizeTest() && frameCount == 300) {
+            if (RESIZE_TEST && frameCount == 300) {
                 LOG.info("Test de redimensionnement : 1024x600");
                 GLFW.glfwSetWindowSize(window, 1024, 600);
+            }
+            if (frameCount % RESIZE_POLL_FRAMES != 0) {
+                return;
             }
             Swapchain current = swapchain;
             if (current == null) {
@@ -743,7 +762,7 @@ public final class XalVulkan implements ClientModInitializer {
     }
 
     private static boolean resizeTest() {
-        return flag("xalvulkan.resizeTest", "XALVULKAN_RESIZETEST");
+        return RESIZE_TEST;
     }
 
     private static String describe(Throwable error) {

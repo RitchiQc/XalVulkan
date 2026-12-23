@@ -1,4 +1,12 @@
 # Changelog
+## 0.15.21
+
+- **Hook de présentation allégé (aucun changement visuel)** :
+  - les options JVM (`-Dxalvulkan.native`, `frame`, `demoSwapchain`, `resizeTest`) sont lues **une seule fois** en `static final` — `flag()` faisait `System.getProperty` + `System.getenv` (appel natif) à chaque frame dans `maybeRetryNativeSwapchain()` ;
+  - le sondage de redimensionnement (`GLFW.glfwGetFramebufferSize`, appel JNI + pile LWJGL) n'a lieu qu'une frame sur 16 (`RESIZE_POLL_FRAMES`) au lieu de chaque frame.
+- Piste écartée : remplacer `WindowMixin` (`@Inject` à `RETURN` sur `getScreenWidth/Height`, qui alloue un `CallbackInfoReturnable` par appel) par un `@Redirect` sur `getfield width/height` — le jar ne contient pas de refmap et Fabric remappe les cibles à l'exécution ; un `@At(target = "Lcom/mojang/…;width:I")` non remappé aurait cassé le chargement de `Window`. Gain estimé (~3 µs/frame) jugé trop faible pour ce risque.
+- Rappel : à 800+ FPS en flip OpenGL natif, le coût restant est le rendu du jeu et la présentation OpenGL/DWM, pas XalVulkan (hook désormais en quelques centaines de nanosecondes).
+
 ## 0.15.20
 
 - **Correctif de course sur le staging mappé** : en mode `game`, la lecture OpenGL écrivait dans le staging mappé **avant** l'attente de la soumission précédente — le `vkCmdCopyBufferToImage` de la frame N-1 pouvait donc lire des pixels déjà réécrits. `NativeTexturedQuadPresenter.awaitPreviousSubmit()` (publique, idempotente via `fenceWaited`) est appelée par `XalVulkan` juste avant `readNativeFrame` ; `present` la réutilise au lieu de refaire l'attente.
