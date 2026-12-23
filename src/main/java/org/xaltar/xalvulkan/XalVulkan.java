@@ -482,9 +482,12 @@ public final class XalVulkan implements ClientModInitializer {
                     } else if (count % 300 == 0) {
                         double seconds = (now - fpsWindowStart) / 1_000_000_000.0;
                         long fps = seconds > 0 ? Math.round(300 / seconds) : 0;
-                        LOG.info("Natif (nativevk) : " + count + " frames présentées, " + fps
-                                + " FPS (texture 64x64 ré-uploadée par frame, phase " + phase + "/"
-                                + NativeTexturedQuadPresenter.PATTERN_PHASES + ")");
+                        double elapsed = (now - frameStartNanos) / 1_000_000_000.0;
+                        LOG.info(String.format(java.util.Locale.ROOT,
+                                "Natif (nativevk) : %d frames présentées, %d FPS, t=%.2f s"
+                                        + " (texture 64x64 ré-uploadée par frame, phase %d/%d)",
+                                count, fps, elapsed, phase,
+                                NativeTexturedQuadPresenter.PATTERN_PHASES));
                     }
                     return true;
                 } catch (Throwable error) {

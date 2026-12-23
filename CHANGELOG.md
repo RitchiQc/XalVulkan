@@ -1,4 +1,10 @@
 # Changelog
+## 0.15.9
+
+- **Log de cadence lisible (fin de l'ambiguïté sur la phase)** : la ligne des 300 frames inclut le temps écoulé — `Natif (nativevk) : 600 frames présentées, 60 FPS, t=10.02 s (texture 64x64 ré-uploadée par frame, phase 7/16)`. À exactement 60 FPS, 300 frames = 5,000 s, soit 10 périodes pleines du damier (16 px / 32 px/s = 0,5 s) : la phase loguée retombait toujours sur la même valeur alors que le défilement tournait.
+- **Présentation en fenêtre Windows** : `mode de présentation immediate` est désormais décrit avec la nuance réelle — DXGI peut plafonner au rafraîchissement en fenêtre (60 FPS constatés en `immediate` alors que le jeu tourne à 1000+ FPS en flip OpenGL), le dépassement demandant plein écran exclusif / `VK_EXT_full_screen_exclusive` (non exposé ici).
+- **Override `-Dxalvulkan.present=…` sécurisé** : le mode demandé (`immediate`, `mailbox`, `fifo`) est validé contre les modes réellement proposés par la surface via `SwapchainChoice.choosePresentMode`, avec repli sur `fifo` au lieu d'un `vkCreateSwapchainKHR` en échec.
+
 ## 0.15.8
 
 - **Boucle de présentation native débridée (défilement visible)** : `renderAndPresent` faisait `vkWaitForFences` **puis** `vkQueuePresentKHR` **puis** `vkQueueWaitIdle` → chaque frame attendait la fin de la présentation (~1 frame par rafraîchissement, d'où l'absence de log des 600 frames en 7 s de test et un damier perçu figé). Désormais : attente du fence de la **soumission précédente** en début de frame (le fence de swapchain est réutilisé comme fence de soumission), écriture du staging, acquisition, `vkQueueSubmit` + `vkQueuePresentKHR` **sans `vkQueueWaitIdle`**.

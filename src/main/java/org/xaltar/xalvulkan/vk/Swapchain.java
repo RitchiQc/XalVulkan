@@ -367,12 +367,14 @@ public final class Swapchain implements AutoCloseable {
             request = System.getenv("XALVULKAN_PRESENT");
         }
         if (request != null && !request.isBlank()) {
-            return switch (SwapchainChoice.normalizePresent(request)) {
+            int wanted = switch (SwapchainChoice.normalizePresent(request)) {
                 case "immediate" -> VK_PRESENT_MODE_IMMEDIATE_KHR;
                 case "fifo" -> VK_PRESENT_MODE_FIFO_KHR;
-                default -> SwapchainChoice.choosePresentMode(modes, VK_PRESENT_MODE_MAILBOX_KHR,
-                        VK_PRESENT_MODE_FIFO_KHR);
+                default -> VK_PRESENT_MODE_MAILBOX_KHR;
             };
+            // Mode demandé s'il est réellement proposé par la surface, sinon FIFO (V-Sync)
+            // plutôt qu'un vkCreateSwapchainKHR en échec.
+            return SwapchainChoice.choosePresentMode(modes, wanted, VK_PRESENT_MODE_FIFO_KHR);
         }
         if (vsync) {
             return VK_PRESENT_MODE_FIFO_KHR;
@@ -384,7 +386,8 @@ public final class Swapchain implements AutoCloseable {
     /** Nom lisible du mode de présentation pour les journaux. */
     private static String presentModeName(int presentMode) {
         return switch (presentMode) {
-            case VK_PRESENT_MODE_IMMEDIATE_KHR -> "immediate (non plafonne, tearing possible)";
+            case VK_PRESENT_MODE_IMMEDIATE_KHR -> "immediate (non plafonne, tearing possible ;"
+                    + " en fenetre Windows DXGI peut malgre tout plafonner au rafraichissement)";
             case VK_PRESENT_MODE_MAILBOX_KHR -> "mailbox (non plafonne, sans tearing)";
             case VK_PRESENT_MODE_FIFO_KHR -> "fifo (V-Sync)";
             case VK_PRESENT_MODE_FIFO_RELAXED_KHR -> "fifo relaxe";
