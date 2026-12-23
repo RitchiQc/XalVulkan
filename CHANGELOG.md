@@ -1,4 +1,11 @@
 # Changelog
+## 0.19.15 (Phase 2.2 - regeneration : uniformes ecrases par le lotissement)
+
+- **Textures melangees, icones d'inventaire invisibles, parties d'entites manquantes, surfaces visibles selon l'angle** : regression introduite par le lotissement de 0.19.14. Le buffer de copie des uniformes (`snapshotUniform`, 16 Mo par frame) **repartait a l'offset 0 quand il etait plein** et **ecrasait les uniformes des draws deja enregistres** dans le meme command buffer (une frame entiere etant desormais enregistree avant d'etre soumise, le volume depassait 16 Mo dans le monde). Desormais, au debordement, un **nouveau buffer de snapshot** est alloue et l'ancien reste intact jusqu'a la soumission (puis libere par le cimetiere). Plus aucune donnee d'uniform n'est ecrasee.
+- **Allocation par frame** : la premiere version du correctif liberait le buffer de snapshot a chaque debut de frame -> une allocation `vkAllocateMemory` de 16 Mo par frame (menu a ~1 image/s, render thread bloque dans `vkAllocateMemory`). Le buffer est reutilise d'une frame a l'autre (curseur remis a 0 au debut de frame ; le present attend le fence, donc le GPU est inactif) et n'est remplace qu'en cas de debordement.
+- **Compteur** `snapshots` ajoute au log FPS (`N FPS (present #, ms/frame, passes, draws, sets, snapshots)`).
+- **Verifie** : entree directe dans le monde par `--args=--quickPlaySingleplayer "New World"`, monde charge, aucun `FAIL`.
+
 ## 0.19.14 (Phase 2.2 - eclairage du monde, perf et crosshair)
 
 - **Mobs noirs / eclairage du monde** : `UV1` et `UV2` sont de type `SHORT` dans `VertexFormatElement` et les shaders les lisent en `ivec2` (`in ivec2 UV2`). `BlazeState.elementFormat` les mappait en `R16G16_SNORM` (flottants normalises) -> l'attribut arrivait a (0,0) et `texelFetch(Sampler2, UV2 / 16, 0)` lisait le coin sombre de la lightmap -> `color *= lightMapColor` = **noir** pour toutes les entites. Mapping corrige en `R16G16_SINT` (et `R16G16B16A16_SINT` / `R16_SINT`). Verifie en jeu : la main du joueur passe du noir au gris eclaire.

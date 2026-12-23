@@ -46,9 +46,11 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private int pendingPasses;
+    private static final long SNAPSHOT_BYTES = 16L * 1024 * 1024;
     private int setsThisFrame;
     private int drawsThisFrame;
     private int passesThisFrame;
+    private int snapshotsThisFrame;
 
     void countDraw() {
         drawsThisFrame++;
@@ -136,6 +138,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             }
             frameOpen = true;
             snapshotCursor = 0L;
+            snapshotsThisFrame = 0;
             setsThisFrame = 0;
             drawsThisFrame = 0;
             passesThisFrame = 0;
@@ -152,13 +155,16 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (view == null || offset < 0L || offset >= view.capacity()) {
             return new long[] {source.buffer, offset, Math.max(16L, length)};
         }
-        if (uniformSnapshot == null) {
-            uniformSnapshot = new BlazeResources.BlazeBuffer(context,
-                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE, 16L * 1024 * 1024, null);
-        }
         long aligned = (snapshotCursor + 255L) & ~255L;
         long need = (size + 255L) & ~255L;
-        if (aligned + need > uniformSnapshot.size()) {
+        if (uniformSnapshot == null || aligned + need > uniformSnapshot.size()) {
+            if (uniformSnapshot != null) {
+                graveyard.add(uniformSnapshot);
+                snapshotsThisFrame++;
+            }
+            uniformSnapshot = new BlazeResources.BlazeBuffer(context,
+                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE, SNAPSHOT_BYTES, null);
+            snapshotCursor = 0L;
             aligned = 0L;
         }
         int count = (int) Math.min(size, view.capacity() - offset);
@@ -1433,7 +1439,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                 LOG.info("Blaze3D Vulkan : " + String.format("%.0f", fpsFrames / seconds)
                         + " FPS (present #" + presentCount + ", " + String.format("%.1f", seconds * 1000.0 / fpsFrames)
                         + " ms/frame, " + passesThisFrame + " passes, " + drawsThisFrame + " draws, "
-                        + setsThisFrame + " sets)");
+                        + setsThisFrame + " sets, " + (snapshotsThisFrame + 1) + " snapshots)");
             }
             fpsFrames = 0;
             fpsNanos = nowNanos;
