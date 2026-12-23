@@ -86,4 +86,14 @@ class SwapchainChoiceTest {
                 IMMEDIATE, MAILBOX, FIFO));
         assertEquals(FIFO, SwapchainChoice.chooseUncappedPresentMode(List.of(),
                 IMMEDIATE, MAILBOX, FIFO));
-    }}
+    }
+
+    @Test
+    void namesCommonVkResults() {
+        assertEquals("VK_ERROR_NATIVE_WINDOW_IN_USE_KHR", Swapchain.resultName(-1000000001));
+        assertEquals("VK_ERROR_SURFACE_LOST_KHR", Swapchain.resultName(-1000000000));
+        assertEquals("VK_ERROR_OUT_OF_DATE_KHR", Swapchain.resultName(-1000001004));
+        assertEquals("VK_ERROR_DEVICE_LOST", Swapchain.resultName(-4));
+        assertEquals("VK_ERROR", Swapchain.resultName(-12345));
+    }
+}

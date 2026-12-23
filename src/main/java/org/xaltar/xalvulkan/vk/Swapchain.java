@@ -180,7 +180,7 @@ public final class Swapchain implements AutoCloseable {
                     .clipped(true)
                     .oldSwapchain(VK_NULL_HANDLE);
             LongBuffer swapchainHandle = stack.mallocLong(1);
-            check(vkCreateSwapchainKHR(device, createInfo, null, swapchainHandle), "vkCreateSwapchainKHR");
+            check(createSwapchain(device, createInfo, swapchainHandle), "vkCreateSwapchainKHR");
             long swapchain = swapchainHandle.get(0);
 
             IntBuffer count = stack.mallocInt(1);
@@ -357,8 +357,52 @@ public final class Swapchain implements AutoCloseable {
 
     private static void check(int result, String operation) {
         if (result != VK_SUCCESS) {
-            throw new IllegalStateException(operation + " a échoué (VkResult " + result + ")");
+            throw new IllegalStateException(operation + " a échoué ("
+                    + resultName(result) + " / VkResult " + result + ")");
         }
+    }
+
+    /**
+     * Création de la swapchain avec reprise sur les erreurs transitoires : la fenêtre peut
+     * encore porter la swapchain DXGI d'une session précédente ou d'une recréation GL en cours
+     * ({@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR}, {@code VK_ERROR_SURFACE_LOST_KHR}). Six essais
+     * espacés de 100 ms couvrent la fenêtre de transition.
+     */
+    private static int createSwapchain(
+            VkDevice device, VkSwapchainCreateInfoKHR info, LongBuffer out) {
+        int result = VK_SUCCESS;
+        for (int attempt = 0; attempt < 6; attempt++) {
+            result = vkCreateSwapchainKHR(device, info, null, out);
+            if (result == VK_SUCCESS) {
+                return result;
+            }
+            if (result != VK_ERROR_NATIVE_WINDOW_IN_USE_KHR && result != VK_ERROR_SURFACE_LOST_KHR) {
+                return result;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return result;
+            }
+        }
+        return result;
+    }
+
+    /** Nom lisible des VkResult courants pour les journaux. */
+    static String resultName(int result) {
+        return switch (result) {
+            case VK_ERROR_OUT_OF_HOST_MEMORY -> "VK_ERROR_OUT_OF_HOST_MEMORY";
+            case VK_ERROR_OUT_OF_DEVICE_MEMORY -> "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+            case VK_ERROR_INITIALIZATION_FAILED -> "VK_ERROR_INITIALIZATION_FAILED";
+            case VK_ERROR_DEVICE_LOST -> "VK_ERROR_DEVICE_LOST";
+            case VK_ERROR_SURFACE_LOST_KHR -> "VK_ERROR_SURFACE_LOST_KHR";
+            case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR -> "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR";
+            case VK_ERROR_OUT_OF_DATE_KHR -> "VK_ERROR_OUT_OF_DATE_KHR";
+            case VK_SUBOPTIMAL_KHR -> "VK_SUBOPTIMAL_KHR";
+            case VK_TIMEOUT -> "VK_TIMEOUT";
+            default -> "VK_ERROR";
+        };
     }
     /** Mode de présentation : override explicite, sinon option V-Sync du jeu. */
     private static int selectPresentMode(List<Integer> modes, boolean vsync) {

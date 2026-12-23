@@ -1,4 +1,9 @@
 # Changelog
+## 0.15.17
+
+- **Reprise sur `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`** : `vkCreateSwapchainKHR` échouait au démarrage (`VkResult -1000000001`, fenêtre portant encore la swapchain DXGI d'une session précédente ou d'une recréation GL en cours — cf. `Previous session ended unexpectedly`) et la démo native était sautée pour toute la session. `Swapchain.create` réessaie désormais jusqu'à **6 fois à 100 ms** sur `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` et `VK_ERROR_SURFACE_LOST_KHR` (les autres erreurs échouent immédiatement).
+- **Messages VkResult lisibles** : `Swapchain.check` affiche le nom du résultat (`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR / VkResult -1000000001`, `VK_ERROR_SURFACE_LOST_KHR`, `VK_ERROR_OUT_OF_DATE_KHR`, `VK_ERROR_DEVICE_LOST`, …). Test `namesCommonVkResults`.
+
 ## 0.15.16
 
 - **Blit natif sans copie intermédiaire (une seule copie de frame au lieu de deux)** : `NativeTexturedQuadPresenter.stagingView()` expose le staging **mappé en permanence** (mémoire hôte cohérente) ; la lecture OpenGL écrit directement dedans (`FrameCompositor.Readback` PBO ou repli `glReadPixels`) et `renderAndPresentStaged()` enchaîne barrières + `vkCmdCopyBufferToImage` + draw **sans recopier** la frame. Fini le buffer hôte `memAlloc` de 6 Mo et son `memcpy` par frame.
