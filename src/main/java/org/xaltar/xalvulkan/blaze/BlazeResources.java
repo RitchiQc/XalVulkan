@@ -110,31 +110,25 @@ final class BlazeResources {
         }
     }
 
+    /**
+     * Jeton de "travail GPU termine" pour le jeu (recyclage des ring buffers DynamicUniforms).
+     * Nos soumissions attendent deja leur fin : on repond donc vrai apres un vkDeviceWaitIdle.
+     */
     static final class BlazeFence implements GpuFence {
-        final long handle;
         BlazeFence(VulkanContext context) {
-            try (MemoryStack stack = stackPush()) {
-                LongBuffer out = stack.mallocLong(1);
-                check(vkCreateFence(context.device(), VkFenceCreateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO), null, out),
-                        "vkCreateFence (blaze)");
-                handle = out.get(0);
-            }
         }
 
         @Override
         public void close() {
-            VulkanContext context = Blaze.context();
-            if (context != null) {
-                vkDestroyFence(context.device(), handle, null);
-            }
         }
 
         @Override
         public boolean awaitCompletion(long timeoutNanos) {
             VulkanContext context = Blaze.context();
-            return context == null
-                    || vkWaitForFences(context.device(), handle, true, timeoutNanos) == VK_SUCCESS;
+            if (context != null) {
+                context.waitIdle();
+            }
+            return true;
         }
     }
 }

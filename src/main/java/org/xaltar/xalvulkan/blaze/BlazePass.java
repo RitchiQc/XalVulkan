@@ -45,6 +45,11 @@ final class BlazePass implements RenderPass {
     private final Map<String, long[]> uniforms = new HashMap<>();
     private int bindTrace;
     private int vdump;
+    private int guiDump;
+    private int scissorTrace;
+    private int drawTrace;
+    private int indexTrace;
+    private BlazeResources.BlazeBuffer lastVertex;
     private int scissorX;
     private int scissorY;
     private int scissorW;
@@ -159,7 +164,8 @@ final class BlazePass implements RenderPass {
         if (!Blaze.traceEnabled()) {
             return;
         }
-        if (!name.equals("Projection") && !name.equals("DynamicTransforms")) {
+        if (!name.equals("Projection") && !name.equals("DynamicTransforms")
+                && !name.equals("SpriteAnimationInfo")) {
             return;
         }
         int dumpCount = DUMP_COUNTS.merge(name, 1, Integer::sum);
@@ -170,7 +176,7 @@ final class BlazePass implements RenderPass {
         data.order(java.nio.ByteOrder.nativeOrder());
         data.position((int) offset);
         StringBuilder sb = new StringBuilder("ubo#" + dumpCount + " " + name + " @" + offset + " len " + length + " :");
-        for (int i = 0; i < 24 && (i + 1) * 4 <= length && data.remaining() >= 4; i++) {
+        for (int i = 0; i < 36 && (i + 1) * 4 <= length && data.remaining() >= 4; i++) {
             sb.append(' ').append(String.format("%.4f", data.getFloat()));
         }
         Blaze.trace(sb.toString());
@@ -180,6 +186,9 @@ final class BlazePass implements RenderPass {
     public void enableScissor(int x, int y, int width, int height) {
         if (!usable() || NO_SCISSOR) {
             return;
+        }
+        if (scissorTrace++ < 12) {
+            Blaze.trace("scissor " + x + " " + y + " " + width + " " + height);
         }
         scissorX = Math.max(0, x);
         scissorY = Math.max(0, y);
@@ -218,6 +227,7 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
             return;
         }
+        lastVertex = blaze;
         try (MemoryStack stack = stackPush()) {
             vkCmdBindVertexBuffers(cmd, slot, stack.longs(blaze.buffer), stack.longs(0L));
         }
@@ -253,6 +263,17 @@ final class BlazePass implements RenderPass {
         if (pipeline == null) {
             return false;
         }
+        if (lastVertex != null && guiDump < 4 && Blaze.traceEnabled()
+                && String.valueOf(pipeline.source().getLocation()).contains("gui_textured")) {
+            guiDump++;
+            java.nio.ByteBuffer vd = lastVertex.view.duplicate();
+            vd.order(java.nio.ByteOrder.nativeOrder());
+            StringBuilder vsb = new StringBuilder("vbuf gui_textured " + lastVertex.size() + " :");
+            for (int i = 0; i < 36 && i < vd.capacity(); i++) {
+                vsb.append(' ').append(String.format("%02x", vd.get(i) & 0xFF));
+            }
+            Blaze.trace(vsb.toString());
+        }
         try {
             if (dirty) {
                 enc.updateDescriptors(pipeline, set, views, samplers, uniforms);
@@ -285,6 +306,9 @@ final class BlazePass implements RenderPass {
         }
         Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
         vkCmdDrawIndexed(cmd, indexCount, Math.max(1, instanceCount), firstIndex, baseVertex, 0);
+        if (indexTrace++ < 6) {
+            Blaze.trace("  (index trace)");
+        }
     }
 
     @Override
@@ -294,6 +318,9 @@ final class BlazePass implements RenderPass {
         }
         if (!flush() || NO_DRAW) {
             return;
+        }
+        if (drawTrace++ < 8) {
+            Blaze.trace("draw " + vertexCount + " first " + firstVertex);
         }
         vkCmdDraw(cmd, vertexCount, 1, firstVertex, 0);
     }

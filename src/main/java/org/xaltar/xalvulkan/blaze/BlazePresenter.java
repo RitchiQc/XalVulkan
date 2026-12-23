@@ -50,6 +50,8 @@ final class BlazePresenter implements AutoCloseable {
     private final Map<Long, Long> imageViews = new HashMap<>();
     private final Map<Long, Long> renderFinishedByImage = new HashMap<>();
     private final Map<Long, Long> framebuffers = new HashMap<>();
+    private boolean atlasDumped;
+    private int presented;
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
         this.enc = enc;
@@ -120,7 +122,13 @@ final class BlazePresenter implements AutoCloseable {
         ensurePipeline(format);
         updateDescriptor(view.view);
         if (DEBUG_READBACK) {
+            presented++;
             enc.debugReadback(view.texture);
+            if (!atlasDumped && presented > 1200 && BlazeTextures.UI_ATLAS != null) {
+                atlasDumped = true;
+                enc.debugDumpTexture(BlazeTextures.UI_ATLAS, "atlas gui");
+                enc.debugDumpTexture(BlazeTextures.BLOCKS_ATLAS, "atlas blocks");
+            }
         }
         VkCommandBuffer cmd = enc.frame();
         enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

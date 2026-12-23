@@ -14,6 +14,9 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Images et vues du backend Blaze3D Vulkan. */
 final class BlazeTextures {
+    static volatile BlazeTexture UI_ATLAS;
+    static volatile BlazeTexture BLOCKS_ATLAS;
+    static volatile boolean MENU_SEEN;
     private static final boolean NO_DESTROY = System.getenv("XALVULKAN_BLAZE_NODESTROY") != null;
     private static final boolean KEEP_IMAGES = System.getenv("XALVULKAN_BLAZE_KEEPIMG") != null;
     private static final boolean KEEP_VIEWS = System.getenv("XALVULKAN_BLAZE_KEEPVIEW") != null;
@@ -33,6 +36,12 @@ final class BlazeTextures {
         BlazeTexture(VulkanContext context, int usage, String label, TextureFormat format,
                 int width, int height, int depthOrLayers, int mipLevels) {
             super(usage, label, format, width, height, depthOrLayers, mipLevels);
+            if (label.contains("atlas/gui")) {
+                UI_ATLAS = this;
+            }
+            if (label.contains("atlas/blocks")) {
+                BLOCKS_ATLAS = this;
+            }
             VkDevice device = context.device();
             depth = format.hasDepthAspect();
             vkFormat = BlazeState.vkFormat(format.name());

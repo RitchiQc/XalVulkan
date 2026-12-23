@@ -321,11 +321,20 @@ final class VkBlazeEncoder implements CommandEncoder {
             return out.get(0);
         }
     }
+    private int descTrace;
+
     void updateDescriptors(BlazePipelines.Pipeline pipeline, long set, Map<String, Long> views,
             Map<String, Long> samplers, Map<String, long[]> uniformValues) {
         int total = pipeline.bindings().size();
         if (total == 0) {
             return;
+        }
+        if (Blaze.traceEnabled() && descTrace++ < 3
+                && String.valueOf(pipeline.source().getLocation()).contains("animate_sprite_blit")) {
+            long[] info = uniformValues.get("SpriteAnimationInfo");
+            Blaze.trace("desc blit bindings " + pipeline.bindings()
+                    + " spriteInfo " + (info == null ? "null" : (info[0] + "@" + info[1] + "+" + info[2]))
+                    + " samplers " + pipeline.samplers() + " uniforms " + pipeline.uniformCount());
         }
         try (MemoryStack stack = stackPush()) {
             VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(total, stack);
@@ -490,6 +499,13 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public RenderPass createRenderPass(Supplier<String> label, GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth) {
+        try {
+            String name = label == null ? null : label.get();
+            if (name != null && name.contains("panorama")) {
+                BlazeTextures.MENU_SEEN = true;
+            }
+        } catch (Throwable ignored) {
+        }
         if (NO_PASS) {
             return noopPass();
         }
@@ -1023,6 +1039,69 @@ final class VkBlazeEncoder implements CommandEncoder {
             staging.close();
         } catch (Throwable error) {
             Blaze.trace("readback echec " + error);
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    /** Copie complete d'une texture vers un staging et statistiques (diagnostic). */
+    void debugDumpTexture(BlazeTextures.BlazeTexture texture, String tag) {
+        if (texture == null) {
+            return;
+        }
+        lockFrame();
+        try {
+            int width = texture.getWidth(0);
+            int height = texture.getHeight(0);
+            int bytes = width * height * texture.getFormat().pixelSize();
+            BlazeResources.BlazeBuffer staging = new BlazeResources.BlazeBuffer(context,
+                    BlazeState.BUFFER_COPY_DST, bytes, null);
+            VkCommandBuffer buffer = frame();
+            transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            try (MemoryStack stack = stackPush()) {
+                VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+                region.get(0).bufferOffset(0L).bufferRowLength(0).bufferImageHeight(0)
+                        .imageSubresource(s -> s.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0)
+                                .baseArrayLayer(0).layerCount(1))
+                        .imageOffset(o -> o.x(0).y(0).z(0))
+                        .imageExtent(e -> e.width(width).height(height).depth(1));
+                vkCmdCopyImageToBuffer(buffer, texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        staging.buffer, region);
+            }
+            transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            BlazeResources.check(vkEndCommandBuffer(buffer), "vkEndCommandBuffer (dump)");
+            frameOpen = false;
+            try (MemoryStack stack = stackPush()) {
+                VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(commandHandle));
+                BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
+                        "vkQueueSubmit (dump)");
+            }
+            vkQueueWaitIdle(context.graphicsQueue());
+            java.nio.ByteBuffer data = staging.view.duplicate();
+            data.order(java.nio.ByteOrder.nativeOrder());
+            int total = width * height;
+            long nonZero = 0;
+            long sumR = 0;
+            long sumG = 0;
+            long sumB = 0;
+            for (int i = 0; i + 3 < total * 4; i += 4) {
+                int r = data.get(i) & 0xFF;
+                int g = data.get(i + 1) & 0xFF;
+                int b = data.get(i + 2) & 0xFF;
+                if ((r + g + b) > 8) {
+                    nonZero++;
+                }
+                sumR += r;
+                sumG += g;
+                sumB += b;
+            }
+            Blaze.trace("dump " + tag + " " + width + "x" + height + " : nonNoirs "
+                    + String.format("%.1f", 100.0 * nonZero / Math.max(1, total)) + "% moyenne "
+                    + (sumR / Math.max(1, total)) + "/" + (sumG / Math.max(1, total)) + "/" + (sumB / Math.max(1, total)));
+            staging.close();
+        } catch (Throwable error) {
+            Blaze.trace("dump echec " + error);
         } finally {
             unlockFrame();
         }

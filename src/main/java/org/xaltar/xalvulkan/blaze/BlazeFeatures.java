@@ -5,8 +5,8 @@ final class BlazeFeatures {
     static volatile boolean wireframe;
     static volatile boolean anisotropy;
     static volatile float maxAnisotropy = 1.0f;
-    /** Inverse V lors du blit de presentation (defaut vrai : compense la convention OpenGL). */
-    static final boolean presentFlipV = flag("xalvulkan.blaze.flipv", true);
+    /** Inverse V lors du blit de presentation (defaut faux : le rendu est deja a l'endroit, le flip inversait l'image). */
+    static final boolean presentFlipV = flag("xalvulkan.blaze.flipv", false);
     /** Remappe la profondeur [-1, 1] (OpenGL) vers [0, 1] (Vulkan) dans les shaders de sommets. */
     static final boolean zRemap = flag("xalvulkan.blaze.zremap", true);
 

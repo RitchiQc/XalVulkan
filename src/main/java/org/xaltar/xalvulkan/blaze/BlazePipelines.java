@@ -127,6 +127,38 @@ final class BlazePipelines {
             vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg4:v", true,
                     "#version 450\nlayout(location = 0) in vec3 Position;\nlayout(location = 0) out vec4 vertexColor;\nvoid main() { vec2 ndc = vec2(Position.x / 213.5, Position.y / 120.0) - 1.0; gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0); vertexColor = vec4(1.0); }\n");
         }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTBLIT9") != null && label.contains("animate_sprite_blit")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgg:v", true,
+                    "#version 450\nlayout(std140, set = 0, binding = 1) uniform SpriteAnimationInfo { mat4 ProjectionMatrix; mat4 SpriteMatrix; float UPadding; float VPadding; int MipMapLevel; };\nvoid main() { vec2 p = vec2(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0); float v = clamp(SpriteMatrix[3][0] / 1024.0, 0.001, 1.0); gl_Position = vec4(p * v, 0.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTBLIT8") != null && label.contains("animate_sprite_blit")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgf:v", true,
+                    "#version 450\nlayout(std140, set = 0, binding = 1) uniform SpriteAnimationInfo { mat4 ProjectionMatrix; mat4 SpriteMatrix; float UPadding; float VPadding; int MipMapLevel; };\nvoid main() { vec2 p = vec2(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0); float v = clamp(ProjectionMatrix[0][0] * 500.0, 0.001, 1.0); gl_Position = vec4(p * v, 0.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGFRAGTEX2") != null && label.contains("animate_sprite_blit")) {
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbge:f", false,
+                    "#version 450\nlayout(std140, set = 0, binding = 1) uniform SpriteInfoDbg { mat4 ProjectionMatrix; mat4 SpriteMatrix; float UPadding; float VPadding; int MipMapLevel; };\nlayout(location = 0) out vec4 color;\nvoid main() { float v = clamp(ProjectionMatrix[0][0] * 500.0, 0.0, 1.0); float t = clamp(SpriteMatrix[3][0] / 1024.0, 0.0, 1.0); color = vec4(v, t, 0.25, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTBLIT3") != null && label.contains("animate_sprite_blit")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgd:v", true,
+                    "#version 450\nlayout(std140, set = 0, binding = 1) uniform SpriteAnimationInfo { mat4 ProjectionMatrix; mat4 SpriteMatrix; float UPadding; float VPadding; int MipMapLevel; };\nconst vec2[] positions = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));\nvoid main() { gl_Position = ProjectionMatrix * SpriteMatrix * vec4(positions[gl_VertexIndex % 6], 0, 1); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTBLIT2") != null && label.contains("animate_sprite_blit")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgc:v", true,
+                    "#version 450\nconst vec2[] positions = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));\nvoid main() { vec2 p = positions[gl_VertexIndex & 7] * 0.1 - 0.05; gl_Position = vec4(p, 0.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTBLIT") != null && label.contains("animate_sprite_blit")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgb:v", true,
+                    "#version 450\nvoid main() { vec2 p = vec2(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0); gl_Position = vec4(p, 0.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGFRAGBLIT") != null && label.contains("animate_sprite_blit")) {
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgb:f", false,
+                    "#version 450\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(0.0, 1.0, 0.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGFRAGTEX") != null && label.contains("gui_textured")) {
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgt:f", false,
+                    "#version 450\nlayout(set = 0, binding = 0) uniform sampler2D Sampler0;\nlayout(location = 0) in vec2 texCoord0;\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(fract(texCoord0.x), fract(texCoord0.y), 0.5, 1.0); }\n");
+        }
         if (System.getenv("XALVULKAN_BLAZE_DEBUGFRAG") != null && label.contains("gui")) {
             fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg3:f", false,
                     "#version 450\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(0.0, 1.0, 0.0, 1.0); }\n");
@@ -212,7 +244,8 @@ final class BlazePipelines {
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
                         .polygonMode(BlazeState.polygonMode(source.getPolygonMode().name(),
                                 BlazeFeatures.wireframe))
-                        .cullMode(NO_CULL ? VK_CULL_MODE_NONE : BlazeState.cullMode(source.isCull()))
+                        .cullMode(NO_CULL || String.valueOf(source.getLocation()).contains("animate_sprite")
+                                ? VK_CULL_MODE_NONE : BlazeState.cullMode(source.isCull()))
                         .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE).lineWidth(1.0f);
                 var multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)

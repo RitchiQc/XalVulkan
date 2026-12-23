@@ -139,6 +139,8 @@ final class BlazeShaders {
             out = rewriteSimple(out, bindings);
         }
         out = assignStageLocations(out, vertex ? nextIn : 0, vertex ? null : locations);
+        out = out.replaceAll("(?m)^([ \\t]*)const\\s+(\\w+)\\s*\\[\\s*\\]\\s+(\\w+)\\s*=",
+                "$1$2[] $3 =");
         if (!vertex && System.getenv("XALVULKAN_BLAZE_KEEPDISCARD") == null) {
             out = out.replace("if (color.a == 0.0)", "if (false)");
         }
