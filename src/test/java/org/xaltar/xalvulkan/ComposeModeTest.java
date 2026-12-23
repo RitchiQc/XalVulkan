@@ -17,6 +17,8 @@ class ComposeModeTest {
         assertEquals(ComposeMode.ON, ComposeMode.parse("on"));
         assertEquals(ComposeMode.AUTO, ComposeMode.parse("auto"));
         assertEquals(ComposeMode.AUTO, ComposeMode.parse(" AUTO "));
+        assertEquals(ComposeMode.AUTO_SHADERS, ComposeMode.parse("auto-shaders"));
+        assertEquals(ComposeMode.AUTO_SHADERS, ComposeMode.parse("AUTOSHADERS"));
     }
 
     @Test
@@ -25,6 +27,7 @@ class ComposeModeTest {
         assertFalse(ComposeMode.OFF.composes(false, true, false));
         assertTrue(ComposeMode.OFF.requestsComposition(true, false));
         assertTrue(ComposeMode.OFF.composes(true, false, false));
+        assertFalse(ComposeMode.OFF.watchesIris());
     }
 
     @Test
@@ -36,10 +39,20 @@ class ComposeModeTest {
     }
 
     @Test
-    void auto_mode_composes_only_for_shaders_or_upscale() {
-        assertFalse(ComposeMode.AUTO.requestsComposition(false, false));
-        assertFalse(ComposeMode.AUTO.composes(false, false, true));
-        assertTrue(ComposeMode.AUTO.composes(false, true, false));
+    void auto_mode_no_longer_composes_a_one_to_one_with_shaders() {
+        assertFalse(ComposeMode.AUTO.requestsComposition(false, true));
+        assertFalse(ComposeMode.AUTO.composes(false, true, true));
         assertTrue(ComposeMode.AUTO.composes(true, false, false));
+        assertTrue(ComposeMode.AUTO.watchesIris());
+    }
+
+    @Test
+    void auto_shaders_mode_keeps_the_previous_hot_switch_behaviour() {
+        assertTrue(ComposeMode.AUTO_SHADERS.requestsComposition(false, true));
+        assertTrue(ComposeMode.AUTO_SHADERS.composes(false, true, false));
+        assertFalse(ComposeMode.AUTO_SHADERS.composes(false, false, true));
+        assertTrue(ComposeMode.AUTO_SHADERS.composes(true, false, false));
+        assertTrue(ComposeMode.AUTO_SHADERS.watchesIris());
     }
 }
+

@@ -186,61 +186,82 @@ public final class NativePipelines {
     }
 
     /**
-     * Test de fumée : render pass + layout + pipeline minimal compilés puis détruits.
-     * Valide la chaîne GLSL → SPIR-V → PSO sur le GPU réel sans toucher au rendu du jeu.
+     * Test de fumée : ressources natives (buffer, image + vue, sampler) + render pass +
+     * layout + pipeline minimal, compilés puis détruits. Valide GLSL → SPIR-V → PSO et
+     * les allocations GPU du backend natif sans toucher au rendu du jeu.
      */
     public static String smokeTest(VulkanContext context) {
         VkDevice device = context.device();
-        try (MemoryStack stack = stackPush()) {
-            VkAttachmentDescription.Buffer attachments = VkAttachmentDescription.calloc(1, stack);
-            attachments.get(0)
-                    .format(VK_FORMAT_B8G8R8A8_UNORM)
-                    .samples(VK_SAMPLE_COUNT_1_BIT)
-                    .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
-                    .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
-                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-                    .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
-                    .finalLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-            VkAttachmentReference.Buffer reference = VkAttachmentReference.calloc(1, stack);
-            reference.get(0)
-                    .attachment(0)
-                    .layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-            VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
-            subpass.get(0)
-                    .pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS)
-                    .colorAttachmentCount(1)
-                    .pColorAttachments(reference);
-            VkRenderPassCreateInfo renderPassInfo = VkRenderPassCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
-                    .pAttachments(attachments)
-                    .pSubpasses(subpass);
-            LongBuffer out = stack.mallocLong(1);
-            check(vkCreateRenderPass(device, renderPassInfo, null, out), "vkCreateRenderPass");
-            long renderPass = out.get(0);
-            long layout = 0L;
-            long pipeline = 0L;
-            try {
-                VkPipelineLayoutCreateInfo layoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
-                check(vkCreatePipelineLayout(device, layoutInfo, null, out), "vkCreatePipelineLayout");
-                layout = out.get(0);
-                byte[] vertex = GlslToSpirv.compile("native.smoke.vert", true, SMOKE_VERTEX);
-                byte[] fragment = GlslToSpirv.compile("native.smoke.frag", false, SMOKE_FRAGMENT);
-                PipelineKey key = PipelineKey.standard(
-                        "native.smoke", VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED);
-                pipeline = create(context, renderPass, layout, key, vertex, fragment);
-                return "pipeline natif compilé (SPIR-V " + vertex.length + "+" + fragment.length
-                        + " octets, clé " + key.cacheKey() + ")";
-            } finally {
-                if (pipeline != 0L) {
-                    vkDestroyPipeline(device, pipeline, null);
+        NativeResources.Buffer buffer = NativeResources.createBuffer(context, 64L,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        NativeResources.Image image = null;
+        long sampler = VK_NULL_HANDLE;
+        try {
+            buffer.write(device, new byte[64]);
+            image = NativeResources.createImage(context, 64, 64, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            sampler = NativeResources.createLinearSampler(device);
+            try (MemoryStack stack = stackPush()) {
+                VkAttachmentDescription.Buffer attachments = VkAttachmentDescription.calloc(1, stack);
+                attachments.get(0)
+                        .format(VK_FORMAT_B8G8R8A8_UNORM)
+                        .samples(VK_SAMPLE_COUNT_1_BIT)
+                        .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
+                        .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                        .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                        .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                        .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+                        .finalLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                VkAttachmentReference.Buffer reference = VkAttachmentReference.calloc(1, stack);
+                reference.get(0)
+                        .attachment(0)
+                        .layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
+                subpass.get(0)
+                        .pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS)
+                        .colorAttachmentCount(1)
+                        .pColorAttachments(reference);
+                VkRenderPassCreateInfo renderPassInfo = VkRenderPassCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
+                        .pAttachments(attachments)
+                        .pSubpasses(subpass);
+                LongBuffer out = stack.mallocLong(1);
+                check(vkCreateRenderPass(device, renderPassInfo, null, out), "vkCreateRenderPass");
+                long renderPass = out.get(0);
+                long layout = 0L;
+                long pipeline = 0L;
+                try {
+                    VkPipelineLayoutCreateInfo layoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
+                            .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+                    check(vkCreatePipelineLayout(device, layoutInfo, null, out), "vkCreatePipelineLayout");
+                    layout = out.get(0);
+                    byte[] vertex = GlslToSpirv.compile("native.smoke.vert", true, SMOKE_VERTEX);
+                    byte[] fragment = GlslToSpirv.compile("native.smoke.frag", false, SMOKE_FRAGMENT);
+                    PipelineKey key = PipelineKey.standard(
+                            "native.smoke", VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED);
+                    pipeline = create(context, renderPass, layout, key, vertex, fragment);
+                    return "pipeline natif compilé (SPIR-V " + vertex.length + "+" + fragment.length
+                            + " octets, clé " + key.cacheKey()
+                            + ") + ressources natives (buffer 64 o, image 64x64 + vue, sampler)";
+                } finally {
+                    if (pipeline != 0L) {
+                        vkDestroyPipeline(device, pipeline, null);
+                    }
+                    if (layout != 0L) {
+                        vkDestroyPipelineLayout(device, layout, null);
+                    }
+                    vkDestroyRenderPass(device, renderPass, null);
                 }
-                if (layout != 0L) {
-                    vkDestroyPipelineLayout(device, layout, null);
-                }
-                vkDestroyRenderPass(device, renderPass, null);
             }
+        } finally {
+            if (sampler != VK_NULL_HANDLE) {
+                vkDestroySampler(device, sampler, null);
+            }
+            if (image != null) {
+                image.close(device);
+            }
+            buffer.close(device);
         }
     }
 

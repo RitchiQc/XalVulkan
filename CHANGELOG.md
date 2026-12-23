@@ -1,4 +1,11 @@
 # Changelog
+## 0.15.3
+
+- **`compose=auto` ne compose plus en 1:1** : la composition 1:1 n'apporte rien à l'image et coûte `lecture + Vulkan` ≈ 0,45–0,55 ms/frame (profil Spark : 58 % du render thread déjà bloqué dans `glfwSwapBuffers`). En `auto`, la composition n'est plus activée que si `XALVULKAN_SCALE < 1` (upscale) ; les shaderpacks Iris restent en **flip OpenGL natif** (`Rendu V3.2 (auto) : flip OpenGL natif (shaderpack Iris actif, composition 1:1 inutile…)`).
+- **`-Dxalvulkan.compose=auto-shaders`** : conserve l'ancien comportement (composition à chaud quand un shaderpack Iris est actif, avec destruction/recréation de la swapchain au retour GL) pour les tests A/B.
+- **Phase 1 — `NativeResources`** : buffers GPU (`createBuffer` + `write` mappé), images 2D + vue couleur (`createImage`), sampler linéaire (`createLinearSampler`), choix du type mémoire (`chooseMemoryType`, testé). Le test de fumée `-Dxalvulkan.native=true` crée et détruit désormais aussi un buffer 64 o, une image 64×64 + vue et un sampler sur le GPU réel.
+- Tests : `ComposeModeTest` (auto / auto-shaders), `NativeFoundationTest` (choix du type mémoire).
+
 ## 0.15.2
 
 - **Retour à chaud Vulkan → OpenGL corrigé (écran figé)** : en mode `auto`, quand les shaders Iris sont désactivés en jeu, la composition est coupée **et la swapchain + la surface Vulkan sont détruites** (après `vkDeviceWaitIdle`). La swapchain DXGI gardait la main sur le HWND après avoir présenté, ce qui laissait la fenêtre figée sur la dernière image au retour du flip OpenGL. Surface, swapchain et compositeur sont recréés à la prochaine activation à chaud (activation shaders).

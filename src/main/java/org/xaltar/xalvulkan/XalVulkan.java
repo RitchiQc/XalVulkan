@@ -99,9 +99,11 @@ public final class XalVulkan implements ClientModInitializer {
         composeMode = ComposeMode.parse(composeFlag);
         composeForced = flag("xalvulkan.compose.force", "XALVULKAN_COMPOSE_FORCE");
         irisConfigFile = IrisState.file();
-        autoToggleArmed = composeMode == ComposeMode.AUTO;
+        autoToggleArmed = composeMode.watchesIris();
         if (composeMode == ComposeMode.AUTO) {
-            LOG.info("Composition en mode auto : activée si un shaderpack Iris est actif ou si XALVULKAN_SCALE < 1");
+            LOG.info("Composition en mode auto : uniquement si XALVULKAN_SCALE < 1 (shaders Iris en flip OpenGL natif)");
+        } else if (composeMode == ComposeMode.AUTO_SHADERS) {
+            LOG.info("Composition en mode auto-shaders : si un shaderpack Iris est actif ou si XALVULKAN_SCALE < 1");
         }
     }
 
@@ -162,11 +164,11 @@ public final class XalVulkan implements ClientModInitializer {
                     frameCompositor = FrameCompositor.create(context, swapchain, renderScale, renderSharpen());
                     LOG.info("Rendu V3.2 : " + frameCompositor.describe());
                     LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
-                    if (composeMode == ComposeMode.AUTO) {
-                        LOG.info("Rendu V3.2 (auto) : "
-                                + (irisShadersActive()
-                                ? "shaderpack Iris actif → composition"
-                                : "upscale demandé → composition"));
+                    if (composeMode.watchesIris()) {
+                        LOG.info("Rendu V3.2 (" + composeMode.name().toLowerCase() + ") : "
+                                + (upscale
+                                ? "upscale demandé → composition"
+                                : "shaderpack Iris actif → composition"));
                     }
                     if (upscale) {
                         upscaleActive = true;
@@ -182,7 +184,12 @@ public final class XalVulkan implements ClientModInitializer {
                 LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
                 LOG.info("Rendu V3.1 : boucle de présentation active (flipFrame intercepté)");
             } else if (composeMode == ComposeMode.AUTO) {
-                LOG.info("Rendu V3.2 (auto) : aucun shaderpack Iris actif → flip OpenGL natif (aucune composition)");
+                LOG.info("Rendu V3.2 (auto) : flip OpenGL natif"
+                        + (irisShadersActive()
+                        ? " (shaderpack Iris actif, composition 1:1 inutile : copie sans gain évitée)"
+                        : " (aucune composition)"));
+            } else if (composeMode == ComposeMode.AUTO_SHADERS) {
+                LOG.info("Rendu V3.2 (auto-shaders) : aucun shaderpack Iris actif → flip OpenGL natif (aucune composition)");
             } else {
                 LOG.info("Swapchain V2 : présentation de démonstration désactivée "
                         + "(-Dxalvulkan.demoSwapchain=true pour la vider, "
@@ -261,7 +268,8 @@ public final class XalVulkan implements ClientModInitializer {
         if (irisCandidatePolls < IRIS_DEBOUNCE_POLLS) {
             return;
         }
-        boolean desired = irisCandidate || renderScale() < 0.99f;
+        boolean desired = renderScale() < 0.99f
+                || (composeMode == ComposeMode.AUTO_SHADERS && irisCandidate);
         if (desired == (frameCompositor != null)) {
             return;
         }
@@ -292,7 +300,7 @@ public final class XalVulkan implements ClientModInitializer {
                 resizeRequested = true;
             }
             long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
-            LOG.info("Rendu V3.2 (auto) : shaderpack Iris actif → composition activée à chaud ("
+            LOG.info("Rendu V3.2 (auto) : composition activée à chaud ("
                     + elapsedMs + " ms)");
             LOG.info("Rendu V3.2 : " + created.describe());
         } catch (Throwable error) {
@@ -342,7 +350,7 @@ public final class XalVulkan implements ClientModInitializer {
         nativeFrames = 0L;
         nativeWindowStart = 0L;
         long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
-        LOG.info("Rendu V3.2 (auto) : plus aucun shaderpack Iris → composition coupée, flip OpenGL natif ("
+        LOG.info("Rendu V3.2 (auto) : composition coupée, flip OpenGL natif ("
                 + elapsedMs + " ms)");
     }
 

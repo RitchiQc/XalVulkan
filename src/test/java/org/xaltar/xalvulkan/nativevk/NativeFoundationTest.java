@@ -13,6 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
 
 class NativeFoundationTest {
     @Test
@@ -71,6 +74,20 @@ class NativeFoundationTest {
         arena.reset();
         assertEquals(0, arena.allocate(1024, 1));
         assertEquals(-1, arena.allocate(1, 1));
+    }
+
+    @Test
+    void memory_type_choice_respects_bits_and_flags() {
+        int[] flags = {
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        };
+        assertEquals(0, NativeResources.chooseMemoryType(flags, 0b11, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
+        assertEquals(1, NativeResources.chooseMemoryType(flags, 0b11,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+        assertEquals(-1, NativeResources.chooseMemoryType(flags, 0b01, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT));
+        assertEquals(-1, NativeResources.chooseMemoryType(flags, 0, 0));
+        assertEquals(-1, NativeResources.chooseMemoryType(new int[0], 0b11, 0));
     }
 
     @Test
