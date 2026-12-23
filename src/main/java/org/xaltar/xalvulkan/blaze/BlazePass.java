@@ -46,6 +46,10 @@ final class BlazePass implements RenderPass {
     private final Map<String, long[]> uniforms = new HashMap<>();
     private int bindTrace;
     private int bindTexTrace;
+    private int guiTextDump;
+    private static int guiTextSeq;
+    private static int seqDump;
+    static volatile boolean menuSeqOn;
     private int vdump;
     private int guiDump;
     private int scissorTrace;
@@ -55,6 +59,8 @@ final class BlazePass implements RenderPass {
     private BlazeResources.BlazeBuffer lastIndex;
     private int indexBytes = 2;
     private String lastTexture;
+    private final Map<String, String> viewLabels = new HashMap<>();
+    String targetLabel;
     private int scissorX;
     private int scissorY;
     private int scissorW;
@@ -143,6 +149,9 @@ final class BlazePass implements RenderPass {
         samplers.put(name, blaze.handle);
         lastTexture = view.texture.getLabel() + " " + view.texture.getWidth(0) + "x" + view.texture.getHeight(0)
                 + " sampler(maxLod=" + blaze.getMaxLod() + " min=" + blaze.getMinFilter() + ")";
+        if ("Sampler0".equals(name)) {
+            viewLabels.put(name, lastTexture + " mips=" + view.texture.getMipLevels());
+        }
         if (Blaze.traceEnabled() && view.texture.getLabel() != null
                 && view.texture.getLabel().contains("default") && bindTexTrace++ < 20) {
             Blaze.trace("bindTexture " + name + " view " + view.view + " tex " + view.texture.getLabel()
@@ -171,6 +180,8 @@ final class BlazePass implements RenderPass {
             projDump = readFloats(buffer, slice.offset(), slice.length(), 20);
         } else if (name.equals("DynamicTransforms")) {
             dynDump = readFloats(buffer, slice.offset(), slice.length(), 40);
+        } else if (name.equals("Fog")) {
+            fogDump = readFloats(buffer, slice.offset(), slice.length(), 12);
         }
         dumpUbo(name, buffer, slice.offset(), slice.length());
         dirty = true;
@@ -178,6 +189,7 @@ final class BlazePass implements RenderPass {
 
     private float[] projDump;
     private float[] dynDump;
+    private float[] fogDump;
 
     private static float[] readFloats(BlazeResources.BlazeBuffer buffer, long offset, long length, int count) {
         if (buffer.view == null) {
@@ -315,6 +327,7 @@ final class BlazePass implements RenderPass {
         }
         try {
             if (dirty) {
+                set = enc.freshDescriptorSet(pipeline);
                 enc.updateDescriptors(pipeline, set, views, samplers, uniforms);
                 dirty = false;
                 bound = false;
@@ -344,6 +357,63 @@ final class BlazePass implements RenderPass {
             return;
         }
         Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
+        String locSeq = String.valueOf(pipeline.source().getLocation());
+        if (locSeq.contains("gui_textured")) {
+            menuSeqOn = true;
+        }
+        if (QUAD_TRACE && menuSeqOn && seqDump++ < 30) {
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of(
+                        System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
+                        "SEQ " + seqDump + " " + pipeline.source().getLocation() + " n=" + indexCount
+                                + " tex=" + lastTexture + System.lineSeparator(),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+            }
+        }
+        if (QUAD_TRACE && lastVertex != null && lastIndex != null
+                && "minecraft:pipeline/gui_text".equals(String.valueOf(pipeline.source().getLocation()))) {
+            int seq = guiTextSeq++;
+            if (seq < 2 || (seq >= 400 && seq < 404)) {
+            java.nio.ByteBuffer vd = lastVertex.view.duplicate();
+            vd.order(java.nio.ByteOrder.nativeOrder());
+            java.nio.ByteBuffer id = lastIndex.view.duplicate();
+            id.order(java.nio.ByteOrder.nativeOrder());
+            StringBuilder sb = new StringBuilder("quad gui_text target=" + targetLabel + " tex " + lastTexture
+                    + " tex0=" + viewLabels
+                    + " pass " + width + "x" + height
+                    + " n=" + indexCount + " bindings=" + pipeline.bindings()
+                    + " views=" + views.keySet() + " samplers=" + samplers.keySet()
+                    + " fmt=" + pipeline.source().getVertexFormat().getElements()
+                    + " :");
+            for (int k = 0; k < Math.min(3, indexCount); k++) {
+                int idx = indexBytes == 2 ? (id.getShort(firstIndex * 2 + k * 2) & 0xFFFF)
+                        : id.getInt(firstIndex * 4 + k * 4);
+                int v = (idx + baseVertex) * 28;
+                if (v + 28 > vd.capacity()) {
+                    sb.append(" [hors ").append(v).append('/').append(vd.capacity()).append(']');
+                    continue;
+                }
+                sb.append(String.format(" [i%d p(%.0f,%.0f,%.2f) col=%02x%02x%02x%02x uv(%.4f,%.4f) uv2(%d,%d)]",
+                        idx, vd.getFloat(v), vd.getFloat(v + 4), vd.getFloat(v + 8),
+                        vd.get(v + 12) & 0xFF, vd.get(v + 13) & 0xFF, vd.get(v + 14) & 0xFF, vd.get(v + 15) & 0xFF,
+                        vd.getFloat(v + 16), vd.getFloat(v + 20),
+                        vd.getShort(v + 24) & 0xFFFF, vd.getShort(v + 26) & 0xFFFF));
+            }
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of(
+                        System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
+                        sb + System.lineSeparator()
+                                + "   PROJ " + fmt(projDump, 16)
+                                + " MV " + fmt(dynDump, 16)
+                                + " FOG " + fmt(fogDump, 10)
+                                + " MOD " + fmt(dynDump != null && dynDump.length >= 20 ? java.util.Arrays.copyOfRange(dynDump, 16, 20) : null, 4)
+                                + System.lineSeparator(),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+            }
+            }
+        }
         if (QUAD_TRACE && lastVertex != null && lastIndex != null && guiDump < 10
                 && String.valueOf(pipeline.source().getLocation()).contains("gui_textured")) {
             guiDump++;
@@ -351,14 +421,10 @@ final class BlazePass implements RenderPass {
             vd.order(java.nio.ByteOrder.nativeOrder());
             java.nio.ByteBuffer id = lastIndex.view.duplicate();
             id.order(java.nio.ByteOrder.nativeOrder());
-            StringBuilder sb = new StringBuilder("quad gui_textured tex " + lastTexture + " n=" + indexCount + " :");
-            if (vd.capacity() >= 24) {
-                StringBuilder hex = new StringBuilder(" hex[");
-                for (int i = 0; i < 24; i++) {
-                    hex.append(String.format("%02x", vd.get(i) & 0xFF));
-                }
-                sb.append(hex.append(']'));
-            }
+            StringBuilder sb = new StringBuilder("quad gui_textured tex " + lastTexture + " pass " + width + "x"
+                    + height + " n=" + indexCount + " names="
+                    + pipeline.source().getVertexFormat().getElementAttributeNames()
+                    + " bv=" + baseVertex + " fi=" + firstIndex + " :");
             for (int k = 0; k < Math.min(6, indexCount); k++) {
                 int idx = indexBytes == 2 ? (id.getShort(firstIndex * 2 + k * 2) & 0xFFFF)
                         : id.getInt(firstIndex * 4 + k * 4);
@@ -367,9 +433,13 @@ final class BlazePass implements RenderPass {
                     sb.append(" [hors]");
                     continue;
                 }
-                sb.append(String.format(" [i%d p(%.0f,%.0f) uv(%.4f,%.4f) a=%d]",
+                StringBuilder hex = new StringBuilder();
+                for (int i = 20; i < 24; i++) {
+                    hex.append(String.format("%02x", vd.get(v + i) & 0xFF));
+                }
+                sb.append(String.format(" [i%d p(%.0f,%.0f) uv(%.4f,%.4f) col4=%s]",
                         idx, vd.getFloat(v), vd.getFloat(v + 4),
-                        vd.getFloat(v + 12), vd.getFloat(v + 16), vd.get(v + 23) & 0xFF));
+                        vd.getFloat(v + 12), vd.getFloat(v + 16), hex));
             }
             try {
                 java.nio.file.Files.writeString(java.nio.file.Path.of(
@@ -377,7 +447,9 @@ final class BlazePass implements RenderPass {
                         "QUADGUI " + sb + System.lineSeparator()
                                 + "   MAT proj=" + fmt(projDump, 16)
                                 + " mv=" + fmt(dynDump, 16)
-                                + " mod=" + fmt(dynDump, 16) + System.lineSeparator(),
+                                + " mod=" + fmt(dynDump != null && dynDump.length >= 20
+                                        ? java.util.Arrays.copyOfRange(dynDump, 16, 20) : null, 4)
+                                + System.lineSeparator(),
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
             } catch (Exception ignored) {
             }

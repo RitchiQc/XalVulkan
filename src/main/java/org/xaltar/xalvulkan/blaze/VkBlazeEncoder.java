@@ -36,6 +36,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private int passCount;
     private int guiDescTrace;
+    private int presentTrace;
     private int writeTrace;
     private int usageTrace;
     private int traceUploads;
@@ -84,10 +85,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             cmd = new VkCommandBuffer(out.get(0), vk);
             commandHandle = out.get(0);
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(2, stack);
-            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(256);
-            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(512);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(16384);
+            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(40960);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(512).pPoolSizes(sizes);
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(8192).pPoolSizes(sizes);
             LongBuffer pool = stack.mallocLong(1);
             BlazeResources.check(vkCreateDescriptorPool(vk, poolInfo, null, pool), "vkCreateDescriptorPool (blaze)");
             descriptorPool = pool.get(0);
@@ -334,6 +335,18 @@ final class VkBlazeEncoder implements CommandEncoder {
             LongBuffer out = stack.mallocLong(1);
             BlazeResources.check(vkCreateFramebuffer(vk, info, null, out), "vkCreateFramebuffer (blaze)");
             framebuffers.put(key, out.get(0));
+            return out.get(0);
+        }
+    }
+
+    /** Alloue un descriptor set neuf : les commandes deja enregistrees gardent leurs bindings jusqu'a l'execution. */
+    long freshDescriptorSet(BlazePipelines.Pipeline pipeline) {
+        try (MemoryStack stack = stackPush()) {
+            VkDescriptorSetAllocateInfo info = VkDescriptorSetAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
+                    .descriptorPool(descriptorPool).pSetLayouts(stack.longs(pipeline.setLayout()));
+            LongBuffer out = stack.mallocLong(1);
+            BlazeResources.check(vkAllocateDescriptorSets(vk, info, out), "vkAllocateDescriptorSets (blaze)");
             return out.get(0);
         }
     }
@@ -632,7 +645,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (System.getenv("XALVULKAN_BLAZE_DEBUGTRI") != null) {
             BlazeDebugTriangle.draw(buffer, renderPass, width, height);
         }
-        return new BlazePass(this, buffer, width, height, ct.vkFormat, depthFormat);
+        BlazePass created = new BlazePass(this, buffer, width, height, ct.vkFormat, depthFormat);
+        created.targetLabel = ct.getLabel();
+        return created;
     }
 
     @Override
@@ -1215,6 +1230,17 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private void presentNow(GpuTextureView texture) {
+        if (System.getenv("XALVULKAN_BLAZE_QUADTRACE") != null && BlazePass.menuSeqOn && presentTrace++ < 3) {
+            try {
+                String label = texture instanceof BlazeTextures.BlazeTextureView bv
+                        ? bv.texture.getLabel() : "?";
+                java.nio.file.Files.writeString(java.nio.file.Path.of(
+                        System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
+                        "PRESENT " + presentCount + " <- " + label + System.lineSeparator(),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+            }
+        }
         if (presentCount++ == 0) {
             LOG.info("Blaze3D Vulkan : premiere presentation");
         }

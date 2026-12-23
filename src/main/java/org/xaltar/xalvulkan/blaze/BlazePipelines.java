@@ -123,6 +123,28 @@ final class BlazePipelines {
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline fragment SPIR-V ok (" + fragment.length + " octets)");
         }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTGUITEXT3") != null && label.endsWith("/gui_text")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgvt4:v", true,
+                    "#version 450\nlayout(std140, set = 0, binding = 2) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; vec3 ModelOffset; mat4 TextureMat; };\nlayout(std140, set = 0, binding = 3) uniform Projection { mat4 ProjMat; };\nlayout(location = 0) in vec3 Position;\nlayout(location = 1) in vec4 Color;\nlayout(location = 2) in vec2 UV0;\nlayout(location = 3) in ivec2 UV2;\nlayout(location = 0) out float sphericalVertexDistance;\nlayout(location = 1) out float cylindricalVertexDistance;\nlayout(location = 2) out vec4 vertexColor;\nlayout(location = 3) out vec2 texCoord0;\nvoid main() { gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0); sphericalVertexDistance = length(Position); cylindricalVertexDistance = max(length(Position.xz), abs(Position.y)); vertexColor = Color; texCoord0 = UV0; }\n");
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgvt4:f", false,
+                    "#version 450\nlayout(location = 2) in vec4 vertexColor;\nlayout(location = 3) in vec2 texCoord0;\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(1.0, 0.0, 1.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTGUITEXT2") != null && label.endsWith("/gui_text")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgvt3:v", true,
+                    "#version 450\nlayout(std140, set = 0, binding = 2) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; vec3 ModelOffset; mat4 TextureMat; };\nlayout(std140, set = 0, binding = 3) uniform Projection { mat4 ProjMat; };\nlayout(location = 0) in vec3 Position;\nvoid main() { gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0); }\n");
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgvt3:f", false,
+                    "#version 450\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(0.0, 1.0, 1.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTGUITEXT") != null && label.endsWith("/gui_text")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgvt2:v", true,
+                    "#version 450\nvoid main() { vec2 p = vec2(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0); gl_Position = vec4(p, 0.0, 1.0); }\n");
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbgvt2:f", false,
+                    "#version 450\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(0.0, 1.0, 1.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGTEXGUI") != null && label.endsWith("/gui_textured")) {
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbggx:f", false,
+                    "#version 450\nlayout(set = 0, binding = 0) uniform sampler2D Sampler0;\nlayout(location = 0) in vec2 texCoord0;\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(texture(Sampler0, texCoord0).rgb, 1.0); }\n");
+        }
         long handle = build(context, renderPass, pipelineLayout, source, vertex, fragment);
         Blaze.trace("pipeline ok " + label);
         if (trace) {

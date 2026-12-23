@@ -1,4 +1,13 @@
 # Changelog
+## 0.19.11 (Phase 2.1 - menu principal entierement rendu : logo, boutons, icones et textes)
+
+- **Cause racine des textures melangees** (logo remplace par "JAVA EDITION", boutons vides) : **un seul descriptor set par pipeline**, reecrit par `vkUpdateDescriptorSets` a chaque changement de binding -> toutes les commandes deja enregistrees dans la pass voyaient le **dernier** bind de texture (le quad du logo echantillonnait la texture du draw suivant). `BlazePass` alloue desormais un **descriptor set neuf** a chaque etat de bindings (`VkBlazeEncoder.freshDescriptorSet`) ; le pool passe a 8192 sets / 16384 samplers / 40960 UBO.
+- **Attributs USHORT -> UINT** (`BlazeState.elementFormat`) : l'element `UV2` (lightmap) est declare `in ivec2` dans les shaders ; `VK_FORMAT_R16G16_UNORM` ne correspondait pas -> `VK_FORMAT_R16G16_UINT`.
+- **Texte (`gui_text`) invisible** : le vertex shader `rendertype_text` fait `vertexColor = Color * texelFetch(Sampler2, UV2 / 16, 0)` (lightmap) et ce `texelFetch` dans le vertex shader faisait abandonner le draw (aucun fragment, meme avec un fragment de debug). Contournement par defaut : le patch GLSL remplace `texelFetch(Sampler2, UV2/16, 0)` par `vec4(1.0)` (pleine lumiere) ; `XALVULKAN_BLAZE_KEEPLIGHTMAP` restaure le shader d'origine. A investiguer proprement (le lightmap est plein blanc d'apres le dump, le probleme est le fetch lui-meme).
+- **Atlas remplis** : grace aux descriptors sets neufs, les blits `animate_sprite_*` remplissent enfin les atlas (gui 31 %, blocks 62 %) — les 9-slice et icones des boutons s'affichent.
+- **Outils** : `XALVULKAN_BLAZE_QUADTRACE` (quads + matrices + sequence + present dans `%TEMP%/xal-quads.txt`), dumps textures (lightmap, title/minecraft.png, edition.png...), flags de debug `DEBUGVERTGUITEXT*`, `DEBUGTEXGUI`.
+- **Verifie en direct** : menu principal complet (logo, JAVA EDITION, textes des boutons, icones, pied de page) ; 0 FAIL.
+
 ## 0.19.10 (Phase 2.1 - rendu du menu stabilise : synchro GpuFence)
 
 - **Cause racine du rendu chaotique d'un lancement a l'autre** (logo remplace par un "JAVA EDITION" geant, puis menu presque vide) : `BlazeFence.awaitCompletion` repondait `true` apres `vkDeviceWaitIdle` **sans soumettre les commandes encore enregistrees dans le command buffer ouvert**. Le jeu (ring `DynamicUniforms`, pools de buffers) en concluait que le GPU avait fini et reecrivait les buffers que nos draws non soumis referencaient -> vertices/index/UV d'un autre draw ("JAVA EDITION" a la place du logo) ou buffers zeroes.

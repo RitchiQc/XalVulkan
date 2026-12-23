@@ -132,6 +132,7 @@ final class BlazePresenter implements AutoCloseable {
                 synchronized (BlazeTextures.RECENT) {
                     recent = new java.util.ArrayList<>(BlazeTextures.RECENT);
                 }
+                enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("Light Texture"), "lightmap");
                 enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("minecraft:textures/gui/title/minecraft.png"), "title/minecraft.png");
                 enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("minecraft:textures/gui/title/edition.png"), "title/edition.png");
                 enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("minecraft:default/0"), "tex minecraft:default/0");

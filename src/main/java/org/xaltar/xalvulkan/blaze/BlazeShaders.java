@@ -96,6 +96,8 @@ final class BlazeShaders {
     }
 
     private static final Pattern UNIFORM_BLOCK_NAME = Pattern.compile("\\buniform\\s+(\\w+)\\s*\\{");
+    private static final Pattern TEXEL_LIGHTMAP =
+            Pattern.compile("texelFetch\\(\\s*Sampler2\\s*,\\s*UV2\\s*/\\s*16\\s*,\\s*0\\s*\\)");
 
     /** Noms des blocs uniform declares dans un ou plusieurs shaders (ex : Globals). */
     static java.util.Set<String> uniformBlocks(String glsl) {
@@ -143,6 +145,9 @@ final class BlazeShaders {
                 "$1$2[] $3 =");
         if (!vertex && System.getenv("XALVULKAN_BLAZE_KEEPDISCARD") == null) {
             out = out.replace("if (color.a == 0.0)", "if (false)");
+        }
+        if (vertex && System.getenv("XALVULKAN_BLAZE_KEEPLIGHTMAP") == null) {
+            out = TEXEL_LIGHTMAP.matcher(out).replaceAll("vec4(1.0)");
         }
         if (vertex && BlazeFeatures.zRemap && System.getenv("XALVULKAN_BLAZE_ZREMAP") != null) {
             out = GL_POSITION.matcher(out).replaceAll(
