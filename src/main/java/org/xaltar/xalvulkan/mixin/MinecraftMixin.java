@@ -5,6 +5,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.xaltar.xalvulkan.BlazeBridge;
 import org.xaltar.xalvulkan.XalVulkan;
 
 /** Transmet le handle de la fenêtre GLFW à XalVulkan au premier tick du jeu. */
@@ -16,7 +17,7 @@ public abstract class MinecraftMixin {
             Minecraft minecraft = (Minecraft) (Object) this;
             boolean vsync = minecraft.options.enableVsync().get();
             XalVulkan.onFirstTick(minecraft.getWindow().handle(), vsync);
-            if (XalVulkan.consumeResizeRequest()) {
+            if (XalVulkan.consumeResizeRequest() || BlazeBridge.resizePending()) {
                 // Render scale : le framebuffer principal est recréé à la taille réduite.
                 //? if <26.1 {
                 /*minecraft.resizeDisplay();

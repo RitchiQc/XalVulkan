@@ -1,0 +1,171 @@
+package org.xaltar.xalvulkan.blaze;
+
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.pipeline.CompiledRenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.shaders.ShaderSource;
+import com.mojang.blaze3d.systems.CommandEncoder;
+import com.mojang.blaze3d.systems.GpuDevice;
+import com.mojang.blaze3d.textures.AddressMode;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuSampler;
+import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.blaze3d.textures.TextureFormat;
+import org.xaltar.xalvulkan.vk.VulkanContext;
+
+import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.OptionalDouble;
+import java.util.function.Supplier;
+
+/**
+ * {@code GpuDevice} Vulkan du backend Blaze3D natif (Phase 2.0) : création des ressources
+ * (textures, buffers, samplers, fences) sur le {@link VulkanContext} de XalVulkan. Les
+ * opérations de rendu (encodeur, render passes, présentation) arrivent en Phase 2.1 et
+ * déclenchent en attendant le repli OpenGL.
+ */
+final class VkBlazeDevice implements GpuDevice {
+    private final VulkanContext context;
+    private final VkBlazeEncoder encoder;
+    private boolean closed;
+
+    private VkBlazeDevice(VulkanContext context) {
+        this.context = context;
+        this.encoder = new VkBlazeEncoder(this, context);
+    }
+
+    static VkBlazeDevice create() {
+        VulkanContext context = Blaze.context();
+        if (context == null) {
+            throw new IllegalStateException("contexte Vulkan absent (sonde non exécutée)");
+        }
+        return new VkBlazeDevice(context);
+    }
+
+    VulkanContext context() {
+        return context;
+    }
+
+    @Override
+    public CommandEncoder createCommandEncoder() {
+        return encoder;
+    }
+
+    @Override
+    public GpuSampler createSampler(AddressMode addressU, AddressMode addressV,
+            FilterMode min, FilterMode mag, int anisotropy, OptionalDouble maxLod) {
+        return new BlazeSampler(context, addressU, addressV, min, mag, anisotropy, maxLod, false);
+    }
+
+    @Override
+    public GpuTexture createTexture(Supplier<String> label, int usage, TextureFormat format,
+            int width, int height, int depthOrLayers, int mipLevels) {
+        return createTexture(label.get(), usage, format, width, height, depthOrLayers, mipLevels);
+    }
+
+    @Override
+    public GpuTexture createTexture(String label, int usage, TextureFormat format,
+            int width, int height, int depthOrLayers, int mipLevels) {
+        return new BlazeTextures.BlazeTexture(context, usage, label, format,
+                width, height, depthOrLayers, mipLevels);
+    }
+
+    @Override
+    public GpuTextureView createTextureView(GpuTexture texture) {
+        return createTextureView(texture, 0, texture.getMipLevels());
+    }
+
+    @Override
+    public GpuTextureView createTextureView(GpuTexture texture, int baseMip, int mipLevels) {
+        if (!(texture instanceof BlazeTextures.BlazeTexture blaze)) {
+            throw new IllegalArgumentException("texture étrangère au backend Vulkan");
+        }
+        return new BlazeTextures.BlazeTextureView(context, blaze, baseMip, mipLevels);
+    }
+
+    @Override
+    public GpuBuffer createBuffer(Supplier<String> label, int usage, long size) {
+        return new BlazeResources.BlazeBuffer(context, usage, size, null);
+    }
+
+    @Override
+    public GpuBuffer createBuffer(Supplier<String> label, int usage, ByteBuffer data) {
+        return new BlazeResources.BlazeBuffer(context, usage | BlazeState.BUFFER_COPY_DST,
+                data.remaining(), data);
+    }
+
+    @Override
+    public String getImplementationInformation() {
+        return "XalVulkan Blaze3D natif — " + context.describe();
+    }
+
+    @Override
+    public List<String> getLastDebugMessages() {
+        return List.of();
+    }
+
+    @Override
+    public boolean isDebuggingEnabled() {
+        return false;
+    }
+
+    @Override
+    public String getVendor() {
+        return context.describe();
+    }
+
+    @Override
+    public String getBackendName() {
+        return "vulkan";
+    }
+
+    @Override
+    public String getVersion() {
+        return "XalVulkan nativevk 2.0";
+    }
+
+    @Override
+    public String getRenderer() {
+        return context.describe();
+    }
+
+    @Override
+    public int getMaxTextureSize() {
+        return 16384;
+    }
+
+    @Override
+    public int getUniformOffsetAlignment() {
+        return 256;
+    }
+
+    @Override
+    public CompiledRenderPipeline precompilePipeline(RenderPipeline pipeline, ShaderSource source) {
+        return () -> !closed;
+    }
+
+    @Override
+    public void clearPipelineCache() {
+    }
+
+    @Override
+    public List<String> getEnabledExtensions() {
+        return List.of("VK_KHR_swapchain");
+    }
+
+    @Override
+    public int getMaxSupportedAnisotropy() {
+        return 1;
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        context.waitIdle();
+        encoder.close();
+    }
+}

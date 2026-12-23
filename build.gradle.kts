@@ -41,6 +41,11 @@ java {
     sourceCompatibility = JavaVersion.toVersion(javaVersion)
     targetCompatibility = JavaVersion.toVersion(javaVersion)
     withSourcesJar()
+    // Backend Blaze3D Vulkan (Phase 2) : l'API Blaze3D de 26.1 diffère (ex. DepthTestFunction retiré).
+    if (mcVersion != "1.21.11") {
+        sourceSets.named("main") { java.exclude("org/xaltar/xalvulkan/blaze/**") }
+        sourceSets.named("test") { java.exclude("org/xaltar/xalvulkan/blaze/**") }
+    }
 }
 
 tasks.withType<JavaCompile>().configureEach {

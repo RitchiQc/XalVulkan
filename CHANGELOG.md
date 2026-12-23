@@ -1,4 +1,11 @@
 # Changelog
+## 0.17.0 (Phase 2.0 — device Vulkan natif + ressources)
+
+- **GpuDevice Vulkan natif** (org.xaltar.xalvulkan.blaze) : VkBlazeDevice implémente l'abstraction GPU de Blaze3D 1.21.11 et crée textures, vues, samplers, buffers (hôte visibles/mappés) et fences sur le VulkanContext existant de XalVulkan.
+- **Activation** : -Dxalvulkan.blaze=vulkan ou variable d'environnement XALVULKAN_BLAZE=vulkan (désactivé par défaut). Installation par réflexion sur le champ statique GpuDevice de RenderSystem (indépendant du mapping), pont BlazeBridge sans dépendance de compilation pour le build 26.1.
+- **Repli GL automatique** : toute opération de rendu pas encore implémentée (render passes, uploads d'images, copies, présentation = Phase 2.1) déclenche Blaze.fail() → retour immédiat au GlDevice + reconstruction des cibles, sans crash. writeToBuffer et les fences fonctionnent déjà.
+- Le package laze est exclu du build 26.1 (API Blaze3D divergente : DepthTestFunction retirée) via uild.gradle.kts. BlazeStateTest (3 tests) vert.
+
 ## 0.16.0 (Phase 2 — socle, en cours)
 
 - **Phase 2.0 (partiel) — tables de conversion Blaze3D → Vulkan** : package org.xaltar.xalvulkan.blaze, BlazeState (formats texture, usages images/buffers, profondeur, cull/polygon/index/topologie, samplers). Tables sans type Minecraft -> compilent 1.21.11 et 26.1 ; BlazeStateTest 3 tests.

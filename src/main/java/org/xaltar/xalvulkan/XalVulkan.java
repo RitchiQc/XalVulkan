@@ -578,6 +578,9 @@ public final class XalVulkan implements ClientModInitializer {
      * frame a été présentée (le flip GL est alors annulé).
      */
     public static boolean presentFrame() {
+        if (BlazeBridge.present()) {
+            return true;
+        }
         maybeRetryNativeSwapchain();
         maybeResize();
         maybeToggleComposition();
