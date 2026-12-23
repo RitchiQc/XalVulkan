@@ -39,13 +39,24 @@ final class VkBlazeEncoder implements CommandEncoder {
     private static int passBatch() {
         String value = System.getenv("XALVULKAN_BLAZE_PASSBATCH");
         try {
-            return value == null ? 8 : Math.max(1, Integer.parseInt(value.trim()));
+            return value == null ? 64 : Math.max(1, Integer.parseInt(value.trim()));
         } catch (NumberFormatException error) {
-            return 8;
+            return 64;
         }
     }
 
     private int pendingPasses;
+    private int setsThisFrame;
+    private int drawsThisFrame;
+    private int passesThisFrame;
+
+    void countDraw() {
+        drawsThisFrame++;
+    }
+
+    void countPass() {
+        passesThisFrame++;
+    }
     private int passCount;
     private int guiDescTrace;
     private int presentTrace;
@@ -99,11 +110,11 @@ final class VkBlazeEncoder implements CommandEncoder {
             cmd = new VkCommandBuffer(out.get(0), vk);
             commandHandle = out.get(0);
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(3, stack);
-            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(8192);
-            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(16384);
-            sizes.get(2).type(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER).descriptorCount(1024);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(262144);
+            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(393216);
+            sizes.get(2).type(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER).descriptorCount(16384);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(4096).pPoolSizes(sizes);
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(65536).pPoolSizes(sizes);
             LongBuffer pool = stack.mallocLong(1);
             BlazeResources.check(vkCreateDescriptorPool(vk, poolInfo, null, pool), "vkCreateDescriptorPool (blaze)");
             descriptorPool = pool.get(0);
@@ -125,6 +136,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             }
             frameOpen = true;
             snapshotCursor = 0L;
+            setsThisFrame = 0;
+            drawsThisFrame = 0;
+            passesThisFrame = 0;
             BlazeResources.check(vkResetDescriptorPool(vk, descriptorPool, 0), "vkResetDescriptorPool (blaze)");
             descriptorSets.clear();
         }
@@ -376,7 +390,14 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
                     .descriptorPool(descriptorPool).pSetLayouts(stack.longs(pipeline.setLayout()));
             LongBuffer out = stack.mallocLong(1);
-            BlazeResources.check(vkAllocateDescriptorSets(vk, info, out), "vkAllocateDescriptorSets (blaze)");
+            int result = vkAllocateDescriptorSets(vk, info, out);
+            if (result == org.lwjgl.vulkan.VK11.VK_ERROR_OUT_OF_POOL_MEMORY && currentRenderPass == 0) {
+                ring("pool de descripteurs epuise (" + setsThisFrame + " sets) : soumission forcee");
+                submitAndWait();
+                result = vkAllocateDescriptorSets(vk, info, out);
+            }
+            BlazeResources.check(result, "vkAllocateDescriptorSets (blaze)");
+            setsThisFrame++;
             return out.get(0);
         }
     }
@@ -397,6 +418,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
     private int descTrace;
+    private final java.util.Set<String> dummySamplerTrace = new java.util.HashSet<>();
 
     void updateDescriptors(BlazePipelines.Pipeline pipeline, long set, Map<String, Long> views,
             Map<String, Long> samplers, Map<String, long[]> uniformValues) {
@@ -441,6 +463,12 @@ final class VkBlazeEncoder implements CommandEncoder {
                 if (pipeline.isSampler(b)) {
                     Long viewHandle = views.get(bindingName);
                     Long samplerHandle = samplers.get(bindingName);
+                    if (viewHandle == null && Blaze.traceEnabled()
+                            && dummySamplerTrace.add(pipeline.source().getLocation() + " / " + bindingName)
+                            && dummySamplerTrace.size() <= 40) {
+                        Blaze.trace("sampler DUMMY (aucune vue liee) : " + pipeline.source().getLocation()
+                                + " / " + bindingName);
+                    }
                     long view = viewHandle == null ? dummyViewHandle() : viewHandle;
                     long sampler = samplerHandle == null ? dummySamplerHandle() : samplerHandle;
                     images.get(ii).sampler(sampler).imageView(view)
@@ -543,6 +571,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Fin de render pass : soumet par lots (le jeu enchaine des milliers de passes d'animation d'atlas). */
     void passDone() {
+        passesThisFrame++;
         if (++pendingPasses >= PASS_BATCH) {
             submitAndWait();
         }
@@ -1394,6 +1423,21 @@ final class VkBlazeEncoder implements CommandEncoder {
             } catch (Exception ignored) {
             }
         }
+        long nowNanos = System.nanoTime();
+        if (fpsFrames == 0) {
+            fpsNanos = nowNanos;
+        }
+        if (++fpsFrames >= 200) {
+            double seconds = (nowNanos - fpsNanos) / 1e9;
+            if (seconds > 0.2) {
+                LOG.info("Blaze3D Vulkan : " + String.format("%.0f", fpsFrames / seconds)
+                        + " FPS (present #" + presentCount + ", " + String.format("%.1f", seconds * 1000.0 / fpsFrames)
+                        + " ms/frame, " + passesThisFrame + " passes, " + drawsThisFrame + " draws, "
+                        + setsThisFrame + " sets)");
+            }
+            fpsFrames = 0;
+            fpsNanos = nowNanos;
+        }
         if (presentCount++ == 0) {
             LOG.info("Blaze3D Vulkan : premiere presentation");
         }
@@ -1416,6 +1460,8 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private static final boolean RESIZE_TEST = System.getenv("XALVULKAN_BLAZE_RESIZETEST") != null;
+    private int fpsFrames;
+    private long fpsNanos;
     private static final int[] RESIZE_TEST_SIZES = {1024, 600, 1400, 800, 870, 519, 640, 400, 1200, 700};
     private int resizeStep;
 

@@ -47,6 +47,7 @@ final class BlazePass implements RenderPass {
     private final Map<String, long[]> uniforms = new HashMap<>();
     private int bindTrace;
     private int bindTexTrace;
+    private int bindOtherTrace;
     private int guiTextDump;
     private static int guiTextSeq;
     private static final Map<String, Integer> seqCounts = new java.util.concurrent.ConcurrentHashMap<>();
@@ -158,6 +159,12 @@ final class BlazePass implements RenderPass {
             Blaze.trace("bindTexture " + name + " view " + view.view + " tex " + view.texture.getLabel()
                     + " sampler " + blaze.handle + " pipeline " + (pipeline == null ? "?"
                     : pipeline.source().getLocation()) + " pass " + width + "x" + height);
+        }
+        if (Blaze.traceEnabled() && !"Sampler0".equals(name) && bindOtherTrace++ < 60) {
+            Blaze.trace("bindTexture " + name + " <- " + view.texture.getLabel() + " fmt "
+                    + view.texture.getFormat() + " " + view.texture.getWidth(0) + "x"
+                    + view.texture.getHeight(0) + " pipeline " + (pipeline == null ? "?"
+                    : pipeline.source().getLocation()));
         }
         dirty = true;
     }
@@ -523,6 +530,7 @@ final class BlazePass implements RenderPass {
                 return;
             }
             vkCmdDrawIndexed(cmd, draw.indexCount(), 1, draw.firstIndex(), 0, 0);
+            enc.countDraw();
         }
     }
 
@@ -535,7 +543,7 @@ final class BlazePass implements RenderPass {
         try {
             vkCmdEndRenderPass(cmd);
             enc.endRenderPass();
-            enc.submitAndWait();
+            enc.passDone();
         } finally {
             enc.unlockFrame();
         }

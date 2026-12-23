@@ -157,8 +157,8 @@ public final class BlazeState {
             case BYTE -> count == 4 ? VK_FORMAT_R8G8B8A8_SNORM : VK_FORMAT_R8_SNORM;
             case USHORT -> count == 4 ? VK_FORMAT_R16G16B16A16_UINT
                     : count == 2 ? VK_FORMAT_R16G16_UINT : VK_FORMAT_R16_UINT;
-            case SHORT -> count == 4 ? VK_FORMAT_R16G16B16A16_SNORM
-                    : count == 2 ? VK_FORMAT_R16G16_SNORM : VK_FORMAT_R16_SNORM;
+            case SHORT -> count == 4 ? VK_FORMAT_R16G16B16A16_SINT
+                    : count == 2 ? VK_FORMAT_R16G16_SINT : VK_FORMAT_R16_SINT;
             case UINT -> count == 1 ? VK_FORMAT_R32_UINT : VK_FORMAT_R32G32B32A32_UINT;
             case INT -> count == 1 ? VK_FORMAT_R32_SINT : VK_FORMAT_R32G32B32A32_SINT;
         };
