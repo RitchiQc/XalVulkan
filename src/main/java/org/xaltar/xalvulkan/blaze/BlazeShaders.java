@@ -109,6 +109,19 @@ final class BlazeShaders {
         return names;
     }
 
+    /** Samplers declares dans les shaders (ex : Sampler1/Sampler2 de entity.vsh) : { type, nom }. */
+    static java.util.List<String[]> uniformSamplers(String glsl) {
+        java.util.List<String[]> names = new java.util.ArrayList<>();
+        Matcher matcher = SIMPLE.matcher(glsl);
+        while (matcher.find()) {
+            String type = matcher.group(2);
+            if (type.startsWith("sampler") || type.startsWith("isampler") || type.startsWith("usampler")) {
+                names.add(new String[] {type, matcher.group(3)});
+            }
+        }
+        return names;
+    }
+
     static byte[] compile(String key, boolean vertex, String glsl,
             Map<String, Integer> bindings, Map<String, Integer> locations) {
         String patched = patch(glsl, vertex, bindings, locations);
@@ -127,6 +140,7 @@ final class BlazeShaders {
         String out = GlslToSpirv.normalizeVersion(glsl);
         out = out.replaceAll("\\bgl_VertexID\\b", "gl_VertexIndex");
         out = out.replaceAll("\\bgl_InstanceID\\b", "gl_InstanceIndex");
+        out = out.replaceAll("\\bsampler\\b", "xalSampler");
         int nextIn = 0;
         if (vertex && locations != null && !locations.isEmpty()) {
             for (Map.Entry<String, Integer> entry : locations.entrySet()) {

@@ -98,9 +98,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             BlazeResources.check(vkAllocateCommandBuffers(vk, allocate, out), "vkAllocateCommandBuffers (blaze)");
             cmd = new VkCommandBuffer(out.get(0), vk);
             commandHandle = out.get(0);
-            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(2, stack);
+            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(3, stack);
             sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(8192);
             sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(16384);
+            sizes.get(2).type(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER).descriptorCount(1024);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(4096).pPoolSizes(sizes);
             LongBuffer pool = stack.mallocLong(1);
@@ -416,12 +417,21 @@ final class VkBlazeEncoder implements CommandEncoder {
                     + " samplers " + samplers.keySet() + " uniforms " + uniformValues.keySet()
                     + " viewVal " + views.values());
         }
+        int imageSlots = 0;
+        int uniformSlots = 0;
+        for (int descriptorType : pipeline.descriptorTypes()) {
+            if (descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                imageSlots++;
+            } else if (descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+                uniformSlots++;
+            }
+        }
         try (MemoryStack stack = stackPush()) {
             VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(total, stack);
             VkDescriptorImageInfo.Buffer images =
-                    VkDescriptorImageInfo.calloc(Math.max(1, pipeline.samplers()), stack);
+                    VkDescriptorImageInfo.calloc(Math.max(1, imageSlots), stack);
             VkDescriptorBufferInfo.Buffer buffers =
-                    VkDescriptorBufferInfo.calloc(Math.max(1, pipeline.uniformCount()), stack);
+                    VkDescriptorBufferInfo.calloc(Math.max(1, uniformSlots), stack);
             int slot = 0;
             int ii = 0;
             int bi = 0;
@@ -439,6 +449,17 @@ final class VkBlazeEncoder implements CommandEncoder {
                             .descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                             .pImageInfo(images.position(ii));
                     ii++;
+                } else if (pipeline.isTexel(b)) {
+                    long[] u = uniformValues.get(bindingName);
+                    if (u == null) {
+                        u = dummyUniformSlice();
+                    }
+                    long view = texelView(u[0], u[1]);
+                    writes.get(slot).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(b)
+                            .descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)
+                            .pTexelBufferView(stack.longs(view));
+                    slot++;
+                    continue;
                 } else {
                     long[] u = uniformValues.get(bindingName);
                     if (u == null) {
@@ -453,6 +474,36 @@ final class VkBlazeEncoder implements CommandEncoder {
                 slot++;
             }
             vkUpdateDescriptorSets(vk, writes, null);
+        }
+    }
+
+    /** Vue texel (R32_SINT, comme les isamplerBuffer du jeu) sur tout le buffer, en cache par buffer. */
+    private final Map<Long, Long> texelViews = new HashMap<>();
+
+    private long texelView(long buffer, long offset) {
+        Long existing = texelViews.get(buffer);
+        if (existing != null) {
+            return existing;
+        }
+        long view;
+        try (MemoryStack stack = stackPush()) {
+            VkBufferViewCreateInfo info = VkBufferViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO)
+                    .buffer(buffer).format(VK_FORMAT_R32_SINT)
+                    .offset(offset & ~3L).range(VK_WHOLE_SIZE);
+            LongBuffer out = stack.mallocLong(1);
+            BlazeResources.check(vkCreateBufferView(vk, info, null, out), "vkCreateBufferView (blaze texel)");
+            view = out.get(0);
+        }
+        texelViews.put(buffer, view);
+        return view;
+    }
+
+    /** Detruit la vue texel eventuelle d'un buffer detruit. */
+    void forgetBuffer(long buffer) {
+        Long view = texelViews.remove(buffer);
+        if (view != null) {
+            vkDestroyBufferView(vk, view, null);
         }
     }
 

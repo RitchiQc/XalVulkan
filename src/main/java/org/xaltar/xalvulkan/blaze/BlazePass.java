@@ -176,7 +176,11 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("uniform etranger au backend Vulkan"));
             return;
         }
-        uniforms.put(name, enc.snapshotUniform(buffer, slice.offset(), slice.length()));
+        if (pipeline != null && pipeline.texelBinding(name) >= 0) {
+            uniforms.put(name, new long[] {buffer.buffer, slice.offset(), slice.length()});
+        } else {
+            uniforms.put(name, enc.snapshotUniform(buffer, slice.offset(), slice.length()));
+        }
         if (name.equals("Projection")) {
             projDump = readFloats(buffer, slice.offset(), slice.length(), 20);
         } else if (name.equals("DynamicTransforms")) {

@@ -57,7 +57,7 @@ public final class Blaze {
         return TRACE_ENABLED;
     }
 
-    static void trace(String message) {
+    public static void trace(String message) {
         lastStep = message;
         if (TRACE_ENABLED) {
             append(message);
@@ -213,6 +213,14 @@ public final class Blaze {
         }
     }
 
+    /** Un buffer vient d'etre detruit : libere sa vue texel eventuelle. */
+    static void forgetBuffer(long buffer) {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.forgetBuffer(buffer);
+        }
+    }
+
     public static boolean active() {
         return active;
     }
@@ -243,6 +251,7 @@ public final class Blaze {
     /** Erreur fatale pendant une frame : retour immediat a OpenGL, sans crash. */
     public static void fail(Throwable error) {
         if (failed) {
+            trace("fail (deja en echec) : " + error);
             return;
         }
         failed = true;
@@ -273,6 +282,7 @@ public final class Blaze {
             return;
         }
         try {
+            trace("restoreGl : DEVICE = " + glDevice);
             deviceField.set(null, glDevice);
         } catch (Throwable error) {
             LOG.warn("Blaze3D Vulkan : restauration OpenGL impossible : " + error);

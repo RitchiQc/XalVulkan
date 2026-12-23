@@ -103,6 +103,7 @@ final class BlazeResources {
                 return;
             }
             Blaze.destroyLater(() -> {
+                Blaze.forgetBuffer(buffer);
                 vkUnmapMemory(context.device(), memory);
                 vkDestroyBuffer(context.device(), buffer, null);
                 vkFreeMemory(context.device(), memory, null);

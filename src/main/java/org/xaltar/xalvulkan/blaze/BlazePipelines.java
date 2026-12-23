@@ -33,14 +33,26 @@ final class BlazePipelines {
     /** Pipeline Vulkan + layout de set 0 + table nom → binding (samplers puis uniformes). */
     record Pipeline(RenderPipeline source, long handle, long layout, long setLayout,
                     Map<String, Integer> bindings, int samplers, int uniformCount,
-                    List<UniformType> uniforms, int colorFormat, int depthFormat) {
+                    List<UniformType> uniforms, List<Integer> descriptorTypes, int colorFormat,
+                    int depthFormat) {
         int binding(String name) {
             Integer value = bindings.get(name);
             return value == null ? -1 : value;
         }
 
         boolean isSampler(int binding) {
-            return binding >= 0 && binding < samplers;
+            return binding >= 0 && binding < descriptorTypes.size()
+                    && descriptorTypes.get(binding) == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        }
+
+        boolean isTexel(int binding) {
+            return binding >= 0 && binding < descriptorTypes.size()
+                    && descriptorTypes.get(binding) == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+        }
+
+        int texelBinding(String name) {
+            Integer value = bindings.get(name);
+            return value != null && isTexel(value) ? value : -1;
         }
     }
 
@@ -64,13 +76,10 @@ final class BlazePipelines {
             descriptorTypes.add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
         }
         for (RenderPipeline.UniformDescription uniform : source.getUniforms()) {
-            if (uniform.type() == UniformType.TEXEL_BUFFER) {
-                throw new IllegalStateException("uniform TEXEL_BUFFER non supporte (blaze) : "
-                        + source.getLocation() + " / " + uniform.name());
-            }
             bindings.put(uniform.name(), index++);
             uniformTypes.add(uniform.type());
-            descriptorTypes.add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+            descriptorTypes.add(uniform.type() == UniformType.TEXEL_BUFFER
+                    ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
         }
         String vertexSource = BlazeShaders.source(source.getVertexShader(), true);
         String fragmentSource = BlazeShaders.source(source.getFragmentShader(), false);
@@ -81,6 +90,15 @@ final class BlazePipelines {
                 descriptorTypes.add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
             }
         }
+        for (String[] sampler : BlazeShaders.uniformSamplers(vertexSource + "\n" + fragmentSource)) {
+            if (!bindings.containsKey(sampler[1])) {
+                bindings.put(sampler[1], index++);
+                boolean texel = sampler[0].endsWith("Buffer");
+                uniformTypes.add(texel ? UniformType.TEXEL_BUFFER : UniformType.UNIFORM_BUFFER);
+                descriptorTypes.add(texel ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
+                        : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+            }
+        }
         long setLayout;
         long pipelineLayout;
         VkDevice device = context.device();
@@ -88,11 +106,8 @@ final class BlazePipelines {
             VkDescriptorSetLayoutBinding.Buffer layoutBindings =
                     VkDescriptorSetLayoutBinding.calloc(descriptorTypes.size(), stack);
             for (int slot = 0; slot < descriptorTypes.size(); slot++) {
-                int stage = slot < samplerNames.size()
-                        ? VK_SHADER_STAGE_FRAGMENT_BIT
-                        : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
                 layoutBindings.get(slot).binding(slot).descriptorType(descriptorTypes.get(slot))
-                        .descriptorCount(1).stageFlags(stage);
+                        .descriptorCount(1).stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
             }
             VkDescriptorSetLayoutCreateInfo setInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
@@ -153,7 +168,7 @@ final class BlazePipelines {
         }
         Pipeline pipeline = new Pipeline(source, handle, pipelineLayout, setLayout,
                 Map.copyOf(bindings), samplerNames.size(), uniformTypes.size(),
-                List.copyOf(uniformTypes), colorFormat, depthFormat);
+                List.copyOf(uniformTypes), List.copyOf(descriptorTypes), colorFormat, depthFormat);
         CACHE.put(key, pipeline);
         return pipeline;
     }

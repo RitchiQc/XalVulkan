@@ -24,9 +24,12 @@ public abstract class RenderSystemInitMixin {
     @Inject(method = "initRenderer", at = @At("TAIL"))
     private static void xalvulkan$blazeInstall(long window, int debugLevel, boolean unusedA,
             ShaderSource source, boolean unusedB, CallbackInfo ci) {
-        if (Blaze.beginInstall(source, DEVICE)) {
+        boolean installed = Blaze.beginInstall(source, DEVICE);
+        Blaze.trace("initRenderer TAIL : beginInstall=" + installed + " device=" + DEVICE);
+        if (installed) {
             DEVICE = Blaze.vkDevice();
             Blaze.afterInstall();
+            Blaze.trace("initRenderer TAIL : DEVICE remplace par " + DEVICE);
         }
     }
 }
