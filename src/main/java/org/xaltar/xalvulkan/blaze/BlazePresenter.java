@@ -20,10 +20,11 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Presentation Vulkan du backend Blaze3D : blit plein ecran (shader) de la texture de frame du jeu vers une image de la swapchain de XalVulkan. */
 final class BlazePresenter implements AutoCloseable {
+    private static final boolean NO_PRESENT = System.getenv("XALVULKAN_BLAZE_NOPRESENT") != null;
     private static final String VERTEX = "#version 450\n"
             + "layout(location = 0) out vec2 vUv;\n"
             + "void main() {\n"
-            + "    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n"
+            + "    vec2 p = vec2(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0);\n"
             + "    vUv = vec2(p.x * 0.5 + 0.5, %s);\n"
             + "    gl_Position = vec4(p, 0.0, 1.0);\n"
             + "}\n";
@@ -46,6 +47,7 @@ final class BlazePresenter implements AutoCloseable {
     private int pipelineFormat = -1;
     private long cachedSwapchain;
     private final Map<Long, Long> imageViews = new HashMap<>();
+    private final Map<Long, Long> renderFinishedByImage = new HashMap<>();
     private final Map<Long, Long> framebuffers = new HashMap<>();
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
@@ -143,11 +145,12 @@ final class BlazePresenter implements AutoCloseable {
             LongBuffer wait = stack.longs(swapchain.imageAvailable());
             IntBuffer stages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
             PointerBuffer buffers = stack.pointers(enc.commandBufferHandle());
-            LongBuffer signal = stack.longs(swapchain.renderFinished());
+            LongBuffer signal = stack.longs(renderFinishedFor(image));
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                     .pWaitSemaphores(wait).pWaitDstStageMask(stages)
                     .pCommandBuffers(buffers).pSignalSemaphores(signal);
-            BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence()),
+            Blaze.trace("present soumission");
+        BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence()),
                     "vkQueueSubmit (blaze present)");
             BlazeResources.check(vkWaitForFences(vk, swapchain.fence(), true, ~0L),
                     "vkWaitForFences (blaze present)");
@@ -161,6 +164,7 @@ final class BlazePresenter implements AutoCloseable {
             }
         }
         enc.releaseFrameResources();
+        Blaze.trace("present ok");
         Blaze.markPresented();
     }
 
@@ -186,6 +190,10 @@ final class BlazePresenter implements AutoCloseable {
         }
         if (cachedSwapchain != current.handle()) {
             cachedSwapchain = current.handle();
+            for (long semaphore : renderFinishedByImage.values()) {
+                vkDestroySemaphore(vk, semaphore, null);
+            }
+            renderFinishedByImage.clear();
             for (long framebuffer : framebuffers.values()) {
                 vkDestroyFramebuffer(vk, framebuffer, null);
             }
@@ -324,6 +332,22 @@ final class BlazePresenter implements AutoCloseable {
         }
     }
 
+    /** Semaphore "rendu fini" propre a chaque image de swapchain (evite la reuse trop tot). */
+    private long renderFinishedFor(long image) {
+        Long existing = renderFinishedByImage.get(image);
+        if (existing != null) {
+            return existing;
+        }
+        try (MemoryStack stack = stackPush()) {
+            VkSemaphoreCreateInfo info = VkSemaphoreCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+            LongBuffer out = stack.mallocLong(1);
+            BlazeResources.check(vkCreateSemaphore(vk, info, null, out), "vkCreateSemaphore (blaze present)");
+            renderFinishedByImage.put(image, out.get(0));
+            return out.get(0);
+        }
+    }
+
     private void updateDescriptor(long textureView) {
         try (MemoryStack stack = stackPush()) {
             VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
@@ -348,6 +372,10 @@ final class BlazePresenter implements AutoCloseable {
             vkDestroyImageView(vk, imageView, null);
         }
         imageViews.clear();
+        for (long semaphore : renderFinishedByImage.values()) {
+            vkDestroySemaphore(vk, semaphore, null);
+        }
+        renderFinishedByImage.clear();
         if (pipeline != 0L) {
             vkDestroyPipeline(vk, pipeline, null);
         }

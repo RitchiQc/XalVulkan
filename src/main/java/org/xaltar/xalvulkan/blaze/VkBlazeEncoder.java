@@ -19,6 +19,19 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Encodeur Blaze3D Vulkan : un command buffer primaire par frame, soumis a presentTexture (swapchain XalVulkan). Layouts suivis par image, cache render passes / framebuffers / sets, uploads staging, mipmaps, copies, captures. */
 final class VkBlazeEncoder implements CommandEncoder {
+    static final boolean SUBMIT_EACH = System.getenv("XALVULKAN_BLAZE_SUBMIT_EACH") != null;
+    private static final boolean NO_PASS = System.getenv("XALVULKAN_BLAZE_NOPASS") != null;
+    private static final boolean NO_LOAD = System.getenv("XALVULKAN_BLAZE_NOLOAD") != null;
+    private static final int BATCH_LIMIT = batchLimit();
+
+    private static int batchLimit() {
+        String value = System.getenv("XALVULKAN_BLAZE_BATCH");
+        try {
+            return value == null ? 1 : Math.max(1, Integer.parseInt(value.trim()));
+        } catch (NumberFormatException error) {
+            return 1;
+        }
+    }
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private int passCount;
@@ -32,13 +45,17 @@ final class VkBlazeEncoder implements CommandEncoder {
     private final VkCommandBuffer cmd;
     private final long commandHandle;
     private final long descriptorPool;
-    private boolean frameOpen;
+    private volatile boolean frameOpen;
     private boolean closed;
     private final Map<Long, Integer> layouts = new HashMap<>();
     private final Map<Long, Long> renderPasses = new HashMap<>();
     private final Map<FbKey, Long> framebuffers = new HashMap<>();
+    private final Map<Long, Long> attachmentViews = new HashMap<>();
     private final Map<Long, Long> descriptorSets = new HashMap<>();
     private final List<AutoCloseable> graveyard = new ArrayList<>();
+    private final List<Runnable> pendingDestroy = new ArrayList<>();
+    private final java.util.concurrent.locks.ReentrantLock frameLock = new java.util.concurrent.locks.ReentrantLock();
+    private final List<Runnable> deferredUploads = new ArrayList<>();
     private long currentRenderPass;
     private GpuTextureView dummyView;
     private GpuSampler dummySampler;
@@ -120,12 +137,16 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Oublie une image/vue detruite (layout + framebuffers susceptibles de la referencer). */
     void forget(long handle) {
         layouts.remove(handle);
-        if (!framebuffers.isEmpty()) {
+        if (!framebuffers.isEmpty() || !attachmentViews.isEmpty()) {
             vkDeviceWaitIdle(vk);
             for (long framebuffer : framebuffers.values()) {
                 vkDestroyFramebuffer(vk, framebuffer, null);
             }
             framebuffers.clear();
+            for (long attachment : attachmentViews.values()) {
+                vkDestroyImageView(vk, attachment, null);
+            }
+            attachmentViews.clear();
         }
     }
 
@@ -139,6 +160,21 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     void endRenderPass() {
         currentRenderPass = 0;
+        if (!deferredUploads.isEmpty()) {
+            List<Runnable> actions = new ArrayList<>(deferredUploads);
+            deferredUploads.clear();
+            for (Runnable action : actions) {
+                action.run();
+            }
+        }
+    }
+
+    void lockFrame() {
+        frameLock.lock();
+    }
+
+    void unlockFrame() {
+        frameLock.unlock();
     }
     /** Exécute une opération GPU : toute erreur déclenche le repli OpenGL au lieu de crasher. */
     private static void guard(String operation, Runnable action) {
@@ -183,7 +219,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
                     .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .initialLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
-                    .finalLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                    .finalLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if (count == 2) {
                 att.get(1).format(depthFormat).samples(VK_SAMPLE_COUNT_1_BIT)
                         .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
@@ -225,6 +261,29 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /** Vue d'attachment : mip 0 (ou baseMip) seul et 1 couche, exigence framebuffer Vulkan. */
+    long attachmentView(BlazeTextures.BlazeTextureView view) {
+        BlazeTextures.BlazeTexture texture = view.texture;
+        long key = texture.image * 31L + view.baseMipLevel();
+        Long existing = attachmentViews.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        try (MemoryStack stack = stackPush()) {
+            VkImageViewCreateInfo info = VkImageViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                    .image(texture.image)
+                    .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                    .format(texture.vkFormat)
+                    .subresourceRange(r -> r.aspectMask(texture.aspect).baseMipLevel(view.baseMipLevel())
+                            .levelCount(1).baseArrayLayer(0).layerCount(1));
+            LongBuffer out = stack.mallocLong(1);
+            BlazeResources.check(vkCreateImageView(vk, info, null, out), "vkCreateImageView (blaze attachment)");
+            attachmentViews.put(key, out.get(0));
+            return out.get(0);
+        }
+    }
+
     long framebuffer(long renderPass, long colorView, long depthView, int width, int height) {
         FbKey key = new FbKey(renderPass, colorView, depthView, width, height);
         Long existing = framebuffers.get(key);
@@ -262,9 +321,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             return out.get(0);
         }
     }
-    void updateDescriptors(BlazePipelines.Pipeline pipeline, long set, Map<Integer, Long> views,
-            Map<Integer, Long> samplers, Map<Integer, long[]> uniformValues) {
-        int total = pipeline.samplers() + pipeline.uniformCount();
+    void updateDescriptors(BlazePipelines.Pipeline pipeline, long set, Map<String, Long> views,
+            Map<String, Long> samplers, Map<String, long[]> uniformValues) {
+        int total = pipeline.bindings().size();
         if (total == 0) {
             return;
         }
@@ -277,10 +336,14 @@ final class VkBlazeEncoder implements CommandEncoder {
             int slot = 0;
             int ii = 0;
             int bi = 0;
-            for (int b = 0; b < total; b++) {
+            for (Map.Entry<String, Integer> entry : pipeline.bindings().entrySet()) {
+                int b = entry.getValue();
+                String bindingName = entry.getKey();
                 if (pipeline.isSampler(b)) {
-                    long view = views.getOrDefault(b, dummyViewHandle());
-                    long sampler = samplers.getOrDefault(b, dummySamplerHandle());
+                    Long viewHandle = views.get(bindingName);
+                    Long samplerHandle = samplers.get(bindingName);
+                    long view = viewHandle == null ? dummyViewHandle() : viewHandle;
+                    long sampler = samplerHandle == null ? dummySamplerHandle() : samplerHandle;
                     images.get(ii).sampler(sampler).imageView(view)
                             .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                     writes.get(slot).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(b)
@@ -288,7 +351,10 @@ final class VkBlazeEncoder implements CommandEncoder {
                             .pImageInfo(images.position(ii));
                     ii++;
                 } else {
-                    long[] u = uniformValues.getOrDefault(b, dummyUniformSlice());
+                    long[] u = uniformValues.get(bindingName);
+                    if (u == null) {
+                        u = dummyUniformSlice();
+                    }
                     buffers.get(bi).buffer(u[0]).offset(u[1]).range(Math.max(16L, u[2]));
                     writes.get(slot).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(b)
                             .descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
@@ -327,6 +393,15 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Termine et soumet la frame en cours, attend le GPU puis libère les ressources temporaires. */
     void submitAndWait() {
+        lockFrame();
+        try {
+            submitAndWaitLocked();
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    private void submitAndWaitLocked() {
         if (!frameOpen) {
             return;
         }
@@ -335,10 +410,15 @@ final class VkBlazeEncoder implements CommandEncoder {
         try (MemoryStack stack = stackPush()) {
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(commandHandle));
-            BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
+            Blaze.trace("submitAndWait soumission (" + graveyard.size() + " ressources)");
+        BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
                     "vkQueueSubmit (blaze)");
+        Blaze.trace("submitAndWait ok");
         }
-        vkQueueWaitIdle(context.graphicsQueue());
+        int waitResult = vkQueueWaitIdle(context.graphicsQueue());
+        if (waitResult != VK_SUCCESS) {
+            Blaze.trace("submitAndWait waitIdle resultat " + waitResult);
+        }
         cleanup();
     }
 
@@ -350,6 +430,14 @@ final class VkBlazeEncoder implements CommandEncoder {
             }
         }
         graveyard.clear();
+        List<Runnable> actions;
+        synchronized (pendingDestroy) {
+            actions = new ArrayList<>(pendingDestroy);
+            pendingDestroy.clear();
+        }
+        for (Runnable action : actions) {
+            action.run();
+        }
     }
 
     VkCommandBuffer commandBuffer() {
@@ -362,6 +450,32 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     void stage(AutoCloseable resource) {
         graveyard.add(resource);
+    }
+
+    boolean deferDestroy(Runnable action) {
+        synchronized (pendingDestroy) {
+            if (!frameOpen) {
+                return false;
+            }
+            pendingDestroy.add(action);
+            return true;
+        }
+    }
+
+    /** Destruction serialisee avec le thread GPU : differee si une frame est en cours, sinon immediate sous verrou. */
+    void destroyOrDefer(Runnable action) {
+        lockFrame();
+        try {
+            if (frameOpen) {
+                synchronized (pendingDestroy) {
+                    pendingDestroy.add(action);
+                }
+            } else {
+                action.run();
+            }
+        } finally {
+            unlockFrame();
+        }
     }
     private static void clearColor(VkClearColorValue value, int argb) {
         value.float32(0, ((argb >> 16) & 0xFF) / 255f).float32(1, ((argb >> 8) & 0xFF) / 255f)
@@ -376,9 +490,15 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public RenderPass createRenderPass(Supplier<String> label, GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth) {
+        if (NO_PASS) {
+            return noopPass();
+        }
         try {
             return beginPass(colorView, clearColor, depthView, clearDepth);
         } catch (Throwable error) {
+            if (frameLock.isHeldByCurrentThread()) {
+                unlockFrame();
+            }
             Blaze.fail(new IllegalStateException("Blaze3D Vulkan createRenderPass : " + error, error));
             return noopPass();
         }
@@ -386,6 +506,8 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     private RenderPass beginPass(GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth) {
+        lockFrame();
+        Blaze.trace("render pass " + colorView.getWidth(0) + "x" + colorView.getHeight(0));
         if (passCount++ == 0) {
             LOG.info("Blaze3D Vulkan : premiere render pass " + colorView.getWidth(0) + "x"
                     + colorView.getHeight(0));
@@ -397,7 +519,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (depthView != null) {
             BlazeTextures.BlazeTextureView dv = (BlazeTextures.BlazeTextureView) depthView;
             dt = dv.texture;
-            depthAttachment = dv.view;
+            depthAttachment = attachmentView(dv);
         }
         int width = cv.getWidth(0);
         int height = cv.getHeight(0);
@@ -408,7 +530,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (dt != null) {
             transition(dt.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         }
-        long fb = framebuffer(renderPass, cv.view, depthAttachment, width, height);
+        long fb = framebuffer(renderPass, attachmentView(cv), depthAttachment, width, height);
         try (MemoryStack stack = stackPush()) {
             VkRenderPassBeginInfo begin = VkRenderPassBeginInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
@@ -436,12 +558,25 @@ final class VkBlazeEncoder implements CommandEncoder {
                 vkCmdClearAttachments(buffer, clears, rect);
             }
         }
+        layouts.put(ct.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (dt != null) {
+            layouts.put(dt.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        }
         beginRenderPass(renderPass);
         return new BlazePass(this, buffer, width, height, ct.vkFormat, depthFormat);
     }
 
     @Override
     public void clearColorTexture(GpuTexture texture, int color) {
+        lockFrame();
+        try {
+            clearColorTextureLocked(texture, color);
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    private void clearColorTextureLocked(GpuTexture texture, int color) {
         BlazeTextures.BlazeTexture t = (BlazeTextures.BlazeTexture) texture;
         transition(t.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         try (MemoryStack stack = stackPush()) {
@@ -450,6 +585,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             vkCmdClearColorImage(frame(), t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, value,
                     VkImageSubresourceRange.calloc(stack).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                             .baseMipLevel(0).levelCount(VK_REMAINING_MIP_LEVELS).baseArrayLayer(0).layerCount(1));
+        }
+        if ((t.usage() & BlazeState.TEXTURE_BINDING) != 0) {
+            transition(t.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
     }
 
@@ -468,6 +606,15 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     @Override
     public void clearDepthTexture(GpuTexture texture, double depth) {
+        lockFrame();
+        try {
+            clearDepthTextureLocked(texture, depth);
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    private void clearDepthTextureLocked(GpuTexture texture, double depth) {
         BlazeTextures.BlazeTexture t = (BlazeTextures.BlazeTexture) texture;
         transition(t.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         try (MemoryStack stack = stackPush()) {
@@ -664,6 +811,19 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Upload d'un bloc de pixels (RGBA8 ou RED8 serre) par buffer de staging. */
     private void upload(BlazeTextures.BlazeTexture texture, int mip, int layer, int x, int y, int width,
             int height, ByteBuffer pixels) {
+        if (NO_LOAD) {
+            return;
+        }
+        lockFrame();
+        try {
+            uploadLocked(texture, mip, layer, x, y, width, height, pixels);
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    private void uploadLocked(BlazeTextures.BlazeTexture texture, int mip, int layer, int x, int y, int width,
+            int height, ByteBuffer pixels) {
         boolean trace = traceUploads++ < 3;
         Blaze.step("upload " + width + "x" + height + " mip " + mip + " -> " + texture.getLabel());
         int bpp = texture.getFormat().pixelSize();
@@ -680,6 +840,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (trace) {
             LOG.info("Blaze3D Vulkan : [2/6] frame");
         }
+        Runnable record = () -> {
         VkCommandBuffer buffer = frame();
         if (trace) {
             LOG.info("Blaze3D Vulkan : [3/6] transition");
@@ -699,7 +860,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             LOG.info("Blaze3D Vulkan : [4/6] copie enregistree");
         }
         graveyard.add(staging);
-        if (graveyard.size() >= 64 && currentRenderPass == 0) {
+        if ((graveyard.size() >= BATCH_LIMIT || SUBMIT_EACH) && currentRenderPass == 0) {
             if (trace) {
                 LOG.info("Blaze3D Vulkan : [4b] soumission du lot");
             }
@@ -717,6 +878,12 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (trace) {
             LOG.info("Blaze3D Vulkan : upload trace terminee");
         }
+        };
+        if (currentRenderPass != 0) {
+            deferredUploads.add(record);
+        } else {
+            record.run();
+        }
     }
 
     @Override
@@ -728,6 +895,16 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     @Override
     public void copyTextureToBuffer(GpuTexture texture, GpuBuffer buffer, long offset, Runnable callback,
+            int mipLevel, int x, int y, int width, int height) {
+        lockFrame();
+        try {
+            copyTextureToBufferLocked(texture, buffer, offset, callback, mipLevel, x, y, width, height);
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    private void copyTextureToBufferLocked(GpuTexture texture, GpuBuffer buffer, long offset, Runnable callback,
             int mipLevel, int x, int y, int width, int height) {
         if (!(texture instanceof BlazeTextures.BlazeTexture source)
                 || !(buffer instanceof BlazeResources.BlazeBuffer target)) {
@@ -746,6 +923,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                     target.buffer, region);
         }
         submitAndWait();
+        if ((source.usage() & BlazeState.TEXTURE_BINDING) != 0) {
+            transition(source.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
         if (callback != null) {
             callback.run();
         }
@@ -753,6 +933,16 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     @Override
     public void copyTextureToTexture(GpuTexture source, GpuTexture destination, int mipLevel, int x, int y,
+            int width, int height, int sourceX, int sourceY) {
+        lockFrame();
+        try {
+            copyTextureToTextureLocked(source, destination, mipLevel, x, y, width, height, sourceX, sourceY);
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    private void copyTextureToTextureLocked(GpuTexture source, GpuTexture destination, int mipLevel, int x, int y,
             int width, int height, int sourceX, int sourceY) {
         if (!(source instanceof BlazeTextures.BlazeTexture from)
                 || !(destination instanceof BlazeTextures.BlazeTexture to)) {
@@ -773,14 +963,23 @@ final class VkBlazeEncoder implements CommandEncoder {
             vkCmdCopyImage(frame(), from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     to.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
         }
+        if ((from.usage() & BlazeState.TEXTURE_BINDING) != 0) {
+            transition(from.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        if ((to.usage() & BlazeState.TEXTURE_BINDING) != 0) {
+            transition(to.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
     }
 
     @Override
     public void presentTexture(GpuTextureView texture) {
+        lockFrame();
         try {
             presentNow(texture);
         } catch (Throwable error) {
             Blaze.fail(new IllegalStateException("Blaze3D Vulkan presentTexture : " + error, error));
+        } finally {
+            unlockFrame();
         }
     }
 
@@ -835,6 +1034,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             vkDestroyFramebuffer(vk, framebuffer, null);
         }
         framebuffers.clear();
+        for (long attachment : attachmentViews.values()) {
+            vkDestroyImageView(vk, attachment, null);
+        }
+        attachmentViews.clear();
         for (long renderPass : renderPasses.values()) {
             vkDestroyRenderPass(vk, renderPass, null);
         }

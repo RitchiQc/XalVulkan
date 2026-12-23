@@ -24,6 +24,7 @@ import static org.lwjgl.vulkan.VK10.*;
  * haut-gauche (comme Blaze3D), descripteurs mis à jour à la demande avant chaque draw.
  */
 final class BlazePass implements RenderPass {
+    private static final boolean NO_DRAW = System.getenv("XALVULKAN_BLAZE_NODRAW") != null;
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private final VkBlazeEncoder enc;
@@ -37,9 +38,9 @@ final class BlazePass implements RenderPass {
     private boolean bound;
     private boolean dirty;
     private boolean closed;
-    private final Map<Integer, Long> views = new HashMap<>();
-    private final Map<Integer, Long> samplers = new HashMap<>();
-    private final Map<Integer, long[]> uniforms = new HashMap<>();
+    private final Map<String, Long> views = new HashMap<>();
+    private final Map<String, Long> samplers = new HashMap<>();
+    private final Map<String, long[]> uniforms = new HashMap<>();
     private int scissorX;
     private int scissorY;
     private int scissorW;
@@ -98,11 +99,9 @@ final class BlazePass implements RenderPass {
         LOG.info("Blaze3D Vulkan : pipeline " + renderPipeline.getLocation() + " compile en "
                 + (System.nanoTime() - startNanos) / 1_000_000 + " ms");
         set = enc.descriptorSet(pipeline);
-        views.clear();
-        samplers.clear();
-        uniforms.clear();
-        dirty = false;
+        dirty = true;
         bound = false;
+        Blaze.trace("pipeline lie " + renderPipeline.getLocation());
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle());
         try (MemoryStack stack = stackPush()) {
             VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
@@ -115,20 +114,10 @@ final class BlazePass implements RenderPass {
         }
     }
 
-    private int binding(String name) {
-        if (pipeline == null) {
-            throw new IllegalStateException("aucun pipeline lié avant " + name);
-        }
-        return pipeline.binding(name);
-    }
 
     @Override
     public void bindTexture(String name, GpuTextureView texture, GpuSampler sampler) {
         if (!usable()) {
-            return;
-        }
-        int index = binding(name);
-        if (index < 0) {
             return;
         }
         if (!(texture instanceof BlazeTextures.BlazeTextureView view)
@@ -136,8 +125,8 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("texture ou sampler etranger au backend Vulkan"));
             return;
         }
-        views.put(index, view.view);
-        samplers.put(index, blaze.handle);
+        views.put(name, view.view);
+        samplers.put(name, blaze.handle);
         dirty = true;
     }
 
@@ -151,15 +140,11 @@ final class BlazePass implements RenderPass {
         if (!usable()) {
             return;
         }
-        int index = binding(name);
-        if (index < 0) {
-            return;
-        }
         if (!(slice.buffer() instanceof BlazeResources.BlazeBuffer buffer)) {
             Blaze.fail(new IllegalStateException("uniform etranger au backend Vulkan"));
             return;
         }
-        uniforms.put(index, new long[] {buffer.buffer, slice.offset(), slice.length()});
+        uniforms.put(name, new long[] {buffer.buffer, slice.offset(), slice.length()});
         dirty = true;
     }
 
@@ -251,9 +236,10 @@ final class BlazePass implements RenderPass {
         if (!usable()) {
             return;
         }
-        if (!flush()) {
+        if (!flush() || NO_DRAW) {
             return;
         }
+        Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
         vkCmdDrawIndexed(cmd, indexCount, Math.max(1, instanceCount), firstIndex, baseVertex, 0);
     }
 
@@ -262,7 +248,7 @@ final class BlazePass implements RenderPass {
         if (!usable()) {
             return;
         }
-        if (!flush()) {
+        if (!flush() || NO_DRAW) {
             return;
         }
         vkCmdDraw(cmd, vertexCount, 1, firstVertex, 0);
@@ -282,7 +268,7 @@ final class BlazePass implements RenderPass {
             if (draw.uniformUploaderConsumer() != null) {
                 draw.uniformUploaderConsumer().accept(extra, this::setUniform);
             }
-            if (!flush()) {
+            if (!flush() || NO_DRAW) {
                 return;
             }
             vkCmdDrawIndexed(cmd, draw.indexCount(), 1, draw.firstIndex(), 0, 0);
@@ -295,7 +281,12 @@ final class BlazePass implements RenderPass {
             return;
         }
         closed = true;
-        vkCmdEndRenderPass(cmd);
-        enc.endRenderPass();
+        try {
+            vkCmdEndRenderPass(cmd);
+            enc.endRenderPass();
+            enc.submitAndWait();
+        } finally {
+            enc.unlockFrame();
+        }
     }
 }

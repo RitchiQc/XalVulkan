@@ -101,10 +101,11 @@ final class BlazeResources {
             if (context == null) {
                 return;
             }
-            context.waitIdle();
-            vkUnmapMemory(context.device(), memory);
-            vkDestroyBuffer(context.device(), buffer, null);
-            vkFreeMemory(context.device(), memory, null);
+            Blaze.destroyLater(() -> {
+                vkUnmapMemory(context.device(), memory);
+                vkDestroyBuffer(context.device(), buffer, null);
+                vkFreeMemory(context.device(), memory, null);
+            });
         }
     }
 

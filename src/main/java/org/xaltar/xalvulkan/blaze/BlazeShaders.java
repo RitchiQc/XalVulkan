@@ -19,6 +19,8 @@ final class BlazeShaders {
     private static final Pattern SIMPLE = Pattern.compile(
             "(?m)^([ \\t]*)uniform\\s+(\\w+)\\s+(\\w+)\\s*;");
     private static final Pattern GL_POSITION = Pattern.compile("(?s)(gl_Position\\s*=)(.*?);");
+    private static final Pattern IO_DECL = Pattern.compile(
+            "(?m)^([ \\t]*)((?:flat|smooth|noperspective)\\s+)?(in|out)\\s+(\\w+)\\s+(\\w+)\\s*;");
 
     private BlazeShaders() {
     }
@@ -55,22 +57,66 @@ final class BlazeShaders {
     static String patch(String glsl, boolean vertex,
             Map<String, Integer> bindings, Map<String, Integer> locations) {
         String out = GlslToSpirv.normalizeVersion(glsl);
+        out = out.replaceAll("\\bgl_VertexID\\b", "gl_VertexIndex");
+        out = out.replaceAll("\\bgl_InstanceID\\b", "gl_InstanceIndex");
+        int nextIn = 0;
         if (vertex && locations != null && !locations.isEmpty()) {
             for (Map.Entry<String, Integer> entry : locations.entrySet()) {
                 out = out.replaceAll(
                         "(?m)^([ \\t]*)in\\s+(\\w+)\\s+" + Pattern.quote(entry.getKey()) + "\\s*;",
                         "$1layout(location = " + entry.getValue() + ") in $2 " + entry.getKey() + ";");
+                nextIn = Math.max(nextIn, entry.getValue() + 1);
             }
         }
         if (bindings != null && !bindings.isEmpty()) {
             out = rewriteBlocks(out, bindings);
             out = rewriteSimple(out, bindings);
         }
+        out = assignStageLocations(out, vertex ? nextIn : 0, vertex ? null : locations);
         if (vertex && BlazeFeatures.zRemap) {
             out = GL_POSITION.matcher(out).replaceAll(
                     "$1$2; gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5;");
         }
         return out;
+    }
+
+    /** Ajoute une location aux entrees/sorties d'etape non qualifiees (exigence SPIR-V). */
+    /** Locations des sorties d'un shader de sommets (ordre de declaration), pour le fragment. */
+    static Map<String, Integer> outputLocations(String vertexSource) {
+        Map<String, Integer> map = new java.util.LinkedHashMap<>();
+        Matcher matcher = IO_DECL.matcher(vertexSource);
+        int index = 0;
+        while (matcher.find()) {
+            if ("out".equals(matcher.group(3))) {
+                map.putIfAbsent(matcher.group(5), index++);
+            }
+        }
+        return map;
+    }
+
+    private static String assignStageLocations(String glsl, int firstInput, Map<String, Integer> namedInputs) {
+        Matcher matcher = IO_DECL.matcher(glsl);
+        StringBuilder builder = new StringBuilder();
+        int inputs = firstInput;
+        int outputs = 0;
+        while (matcher.find()) {
+            String indent = matcher.group(1);
+            String quals = matcher.group(2) == null ? "" : matcher.group(2);
+            String dir = matcher.group(3);
+            String type = matcher.group(4);
+            String name = matcher.group(5);
+            int location;
+            if ("in".equals(dir)) {
+                Integer named = namedInputs == null ? null : namedInputs.get(name);
+                location = named != null ? named : inputs++;
+            } else {
+                location = outputs++;
+            }
+            matcher.appendReplacement(builder, Matcher.quoteReplacement(indent + "layout(location = "
+                    + location + ") " + quals + dir + " " + type + " " + name + ";"));
+        }
+        matcher.appendTail(builder);
+        return builder.toString();
     }
 
     private static String rewriteBlocks(String glsl, Map<String, Integer> bindings) {

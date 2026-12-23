@@ -42,8 +42,26 @@ public final class Blaze {
         }, "xalvulkan-blaze-trace"));
     }
 
+    private static final java.nio.file.Path TRACE_FILE = java.nio.file.Path.of("xalvulkan-blaze.log");
+    private static final boolean TRACE_ENABLED = System.getenv("XALVULKAN_BLAZE_TRACE") != null;
+
+    private static void append(String message) {
+        try {
+            java.nio.file.Files.writeString(TRACE_FILE, message + System.lineSeparator(),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void trace(String message) {
+        lastStep = message;
+        if (TRACE_ENABLED) {
+            append(message);
+        }
+    }
+
     static void step(String value) {
-        lastStep = value;
+        trace(value);
     }
 
     private Blaze() {
@@ -203,6 +221,11 @@ public final class Blaze {
         boolean wasActive = active;
         active = false;
         LOG.warn("Blaze3D Vulkan interrompu, retour OpenGL : " + error);
+        append("FAIL " + error);
+        StackTraceElement[] frames = error.getStackTrace();
+        for (int i = 0; i < frames.length && i < 8; i++) {
+            append("  at " + frames[i]);
+        }
         restoreGl();
         try {
             rehomeRenderSystemState();
@@ -230,6 +253,16 @@ public final class Blaze {
 
     static void encoder(VkBlazeEncoder value) {
         encoder = value;
+    }
+
+    /** Destruction Vulkan differee si un command buffer est en cours (evite de detruire un objet reference). */
+    static void destroyLater(Runnable action) {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.destroyOrDefer(action);
+            return;
+        }
+        action.run();
     }
 
     /** Une image/vue detruite : purge son layout et les framebuffers associes. */

@@ -1,4 +1,14 @@
 # Changelog
+## 0.19.5 (Phase 2.1 - correctifs TDR / device perdu)
+
+- **Serialisation de l'encodeur** : `VkBlazeEncoder` protege enregistrement, soumission et presentation par un `ReentrantLock` (le reload des ressources tourne sur des threads workers pendant que le render thread presente l'ecran de chargement) ; un upload demande pendant une render pass est differe a la fin de la pass.
+- **Semaphores de presentation par image** : `BlazePresenter` utilise un semaphore `renderFinished` par image de swapchain (fin de la reutilisation prematuree du meme semaphore).
+- **Destruction sure des ressources** : `VkImage`/`VkImageView`/`VkBuffer` ne sont plus detruits tant qu'un command buffer peut les referencer (`Blaze.destroyLater` -> `VkBlazeEncoder.destroyOrDefer`) ; les vues restantes sont detruites avant leur image ; plus de `vkDeviceWaitIdle` par fermeture de texture.
+- **Soumission frequente** : chaque upload et chaque render pass sont soumis des que possible (`XALVULKAN_BLAZE_BATCH` par defaut = 1) pour eviter les command buffers mixtes passes+copies qui provoquaient un timeout pilote AMD (TDR, `VK_ERROR_DEVICE_LOST` sur `vkQueueSubmit`).
+- **Traces opt-in** : `xalvulkan-blaze.log` n'est plus ecrit que si `XALVULKAN_BLAZE_TRACE` est defini (les echecs `FAIL` restent journalises) ; drapeaux de diagnostic : `XALVULKAN_BLAZE_BATCH`, `NODRAW`, `NOPASS`, `NOLOAD`, `NODESTROY`, `KEEPIMG`, `KEEPVIEW`, `SUBMIT_EACH`.
+- **Interface vertex -> fragment par nom** : les locations des sorties vertex sont reutilisees pour les entrees fragment (corrige le decalage `fAnimationProgress` / `texCoord0`).
+- Connu : la compilation GLSL du shader post-traitement `minecraft:blur/0` echoue (bloc uniform sans `binding`) -> repli OpenGL propre, sans crash.
+
 ## 0.19.4 (Phase 2.1 - traces denses + derniere etape)
 
 - Traces denses : chaque texture (label, taille, format, mips, usage) jusqu'a 60 puis 1 sur 50, chaque vue, chaque buffer, chaque upload (taille, mip, cible, bpp).

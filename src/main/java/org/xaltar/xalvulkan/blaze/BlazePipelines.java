@@ -102,17 +102,20 @@ final class BlazePipelines {
             LOG.info("Blaze3D Vulkan : pipeline " + label + " (samplers " + samplerNames.size()
                     + ", uniforms " + uniformTypes.size() + ")");
         }
-        byte[] vertex = BlazeShaders.compile(label + ":v", true,
-                BlazeShaders.source(source.getVertexShader(), true), bindings, vertexLocations(source));
+        String vertexSource = BlazeShaders.source(source.getVertexShader(), true);
+        byte[] vertex = BlazeShaders.compile(label + ":v", true, vertexSource, bindings,
+                vertexLocations(source));
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline vertex SPIR-V ok (" + vertex.length + " octets)");
         }
         byte[] fragment = BlazeShaders.compile(label + ":f", false,
-                BlazeShaders.source(source.getFragmentShader(), false), bindings, null);
+                BlazeShaders.source(source.getFragmentShader(), false), bindings,
+                BlazeShaders.outputLocations(vertexSource));
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline fragment SPIR-V ok (" + fragment.length + " octets)");
         }
         long handle = build(context, renderPass, pipelineLayout, source, vertex, fragment);
+        Blaze.trace("pipeline ok " + label);
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline VkPipeline cree");
         }

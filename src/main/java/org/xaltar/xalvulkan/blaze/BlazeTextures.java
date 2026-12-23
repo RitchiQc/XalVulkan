@@ -14,6 +14,10 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Images et vues du backend Blaze3D Vulkan. */
 final class BlazeTextures {
+    private static final boolean NO_DESTROY = System.getenv("XALVULKAN_BLAZE_NODESTROY") != null;
+    private static final boolean KEEP_IMAGES = System.getenv("XALVULKAN_BLAZE_KEEPIMG") != null;
+    private static final boolean KEEP_VIEWS = System.getenv("XALVULKAN_BLAZE_KEEPVIEW") != null;
+
     private BlazeTextures() {
     }
 
@@ -23,6 +27,7 @@ final class BlazeTextures {
         final int vkFormat;
         final int aspect;
         final boolean depth;
+        final java.util.List<BlazeTextureView> openViews = new java.util.ArrayList<>();
         private boolean closed;
 
         BlazeTexture(VulkanContext context, int usage, String label, TextureFormat format,
@@ -76,12 +81,24 @@ final class BlazeTextures {
                 return;
             }
             closed = true;
+            Blaze.step("close texture " + getLabel());
+            if (NO_DESTROY) {
+                return;
+            }
             VulkanContext context = Blaze.context();
             if (context != null) {
-                context.waitIdle();
-                Blaze.forget(image);
-                vkDestroyImage(context.device(), image, null);
-                vkFreeMemory(context.device(), memory, null);
+                Blaze.destroyLater(() -> {
+                    for (BlazeTextureView open : new java.util.ArrayList<>(openViews)) {
+                        open.destroyHandle();
+                    }
+                    openViews.clear();
+                    Blaze.forget(image);
+                    if (!KEEP_IMAGES) {
+                        Blaze.step("destroy image " + getLabel());
+                        vkDestroyImage(context.device(), image, null);
+                        vkFreeMemory(context.device(), memory, null);
+                    }
+                });
             }
         }
     }
@@ -90,6 +107,7 @@ final class BlazeTextures {
         final long view;
         final BlazeTexture texture;
         private boolean closed;
+        private boolean handleDestroyed;
 
         BlazeTextureView(VulkanContext context, BlazeTexture texture, int baseMip, int mipLevels) {
             super(texture, baseMip, mipLevels);
@@ -110,6 +128,20 @@ final class BlazeTextures {
                 BlazeResources.check(vkCreateImageView(context.device(), info, null, out),
                         "vkCreateImageView (blaze)");
                 view = out.get(0);
+                texture.openViews.add(this);
+            }
+        }
+
+        /** Destruction idempotente de la VkImageView (appelee par la vue ou par la texture). */
+        void destroyHandle() {
+            if (handleDestroyed) {
+                return;
+            }
+            handleDestroyed = true;
+            closed = true;
+            VulkanContext context = Blaze.context();
+            if (context != null && !KEEP_VIEWS) {
+                vkDestroyImageView(context.device(), view, null);
             }
         }
 
@@ -124,11 +156,15 @@ final class BlazeTextures {
                 return;
             }
             closed = true;
+            if (NO_DESTROY) {
+                return;
+            }
             VulkanContext context = Blaze.context();
             if (context != null) {
-                context.waitIdle();
-                Blaze.forget(view);
-                vkDestroyImageView(context.device(), view, null);
+                Blaze.destroyLater(() -> {
+                    Blaze.forget(view);
+                    destroyHandle();
+                });
             }
         }
     }
