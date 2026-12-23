@@ -97,8 +97,13 @@ final class VkBlazeDevice implements GpuDevice {
 
     @Override
     public GpuTextureView createTextureView(GpuTexture texture, int baseMip, int mipLevels) {
-        if (!(texture instanceof BlazeTextures.BlazeTexture blaze)) {
-            throw new IllegalArgumentException("texture étrangère au backend Vulkan");
+        BlazeTextures.BlazeTexture blaze;
+        if (texture instanceof BlazeTextures.BlazeTexture owned) {
+            blaze = owned;
+        } else {
+            Blaze.fail(new IllegalStateException("vue demandee sur une texture d'un autre backend"));
+            blaze = (BlazeTextures.BlazeTexture) createTexture("blaze fallback",
+                    GpuTexture.USAGE_TEXTURE_BINDING, TextureFormat.RGBA8, 1, 1, 1, 1);
         }
         return new BlazeTextures.BlazeTextureView(context, blaze, baseMip, mipLevels);
     }

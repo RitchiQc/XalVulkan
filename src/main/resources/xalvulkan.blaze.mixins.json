@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "org.xaltar.xalvulkan.blaze.mixin",
+  "compatibilityLevel": "${mixin_compat}",
+  "client": [
+    "RenderSystemInitMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

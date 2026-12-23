@@ -43,7 +43,10 @@ java {
     withSourcesJar()
     // Backend Blaze3D Vulkan (Phase 2) : l'API Blaze3D de 26.1 diffère (ex. DepthTestFunction retiré).
     if (mcVersion != "1.21.11") {
-        sourceSets.named("main") { java.exclude("org/xaltar/xalvulkan/blaze/**") }
+        sourceSets.named("main") {
+            java.exclude("org/xaltar/xalvulkan/blaze/**")
+            resources.exclude("xalvulkan.blaze.mixins.json")
+        }
         sourceSets.named("test") { java.exclude("org/xaltar/xalvulkan/blaze/**") }
     }
 }
@@ -80,6 +83,9 @@ tasks.processResources {
         "mc_compat" to modMcCompat,
         "java" to javaVersion.toString(),
         "mixin_compat" to if (legacy) "JAVA_21" else "JAVA_25",
+        "blaze_mixins" to if (mcVersion == "1.21.11")
+            ",\n    {\n      \"config\": \"xalvulkan.blaze.mixins.json\",\n      \"environment\": \"client\"\n    }"
+        else "",
     )
     inputs.properties(props)
     filesMatching("fabric.mod.json") { expand(props) }

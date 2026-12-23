@@ -1,7 +1,11 @@
 package org.xaltar.xalvulkan.blaze;
 
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.shaders.ShaderSource;
 import com.mojang.blaze3d.systems.GpuDevice;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.renderer.DynamicUniforms;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.XalVulkan;
 import org.xaltar.xalvulkan.vk.VulkanContext;
@@ -10,10 +14,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 
 /**
- * Runtime du backend Vulkan natif Blaze3D (Phase 2.0). Désactivé par défaut :
- * {@code -Dxalvulkan.blaze=vulkan} (ou {@code XALVULKAN_BLAZE=vulkan}). L'installation passe
- * par réflexion sur le champ statique {@link GpuDevice} de {@link RenderSystem} (indépendant
- * du mapping). Toute erreur fatale rebascule sur le {@code GlDevice} sans crash.
+ * Runtime du backend Vulkan natif Blaze3D. Active par {@code -Dxalvulkan.blaze=vulkan} (ou
+ * {@code auto} : OpenGL si un shaderpack Iris est actif au demarrage). L'installation se fait
+ * dans {@code RenderSystem.initRenderer} via le mixin {@code RenderSystemInitMixin}, donc avant
+ * toute creation de ressource GPU. Toute erreur rebascule sur le {@code GlDevice} sans crash.
  */
 public final class Blaze {
     private static final XalLog LOG = XalLog.forTag("XalVulkan");
@@ -30,7 +34,6 @@ public final class Blaze {
     private static boolean failed;
     private static boolean presented;
     private static boolean resizePending;
-    private static long nextIrisPoll;
 
     private Blaze() {
     }
@@ -47,16 +50,21 @@ public final class Blaze {
         if (normalized.equals("auto")) {
             return "auto";
         }
-        return switch (normalized) {
-            case "true", "on", "1", "vulkan" -> "vulkan";
-            default -> null;
-        };
+        if (normalized.equals("true") || normalized.equals("on") || normalized.equals("1")
+                || normalized.equals("vulkan")) {
+            return "vulkan";
+        }
+        return null;
     }
 
-    /** Tente l'installation (une seule fois). Vrai si le device Vulkan est en place. */
-    public static boolean tryInstall() {
-        if (tried || !REQUESTED) {
-            return active;
+    /**
+     * Appelee par le mixin {@code RenderSystem.initRenderer} (TAIL, thread de rendu) : prepare le
+     * device Vulkan avant la creation de toute ressource GPU. Vrai si DEVICE doit etre remplace
+     * par {@link #vkDevice()}.
+     */
+    public static boolean beginInstall(ShaderSource source, GpuDevice current) {
+        if (!REQUESTED || tried) {
+            return false;
         }
         tried = true;
         try {
@@ -64,37 +72,68 @@ public final class Blaze {
             if (deviceField == null) {
                 throw new IllegalStateException("champ DEVICE introuvable dans RenderSystem");
             }
-            GpuDevice current = (GpuDevice) deviceField.get(null);
-            if (current instanceof VkBlazeDevice blaze) {
-                vkDevice = blaze;
-                active = true;
-                return true;
-            }
-            if (current == null || current.getBackendName() == null
-                    || !current.getBackendName().toLowerCase().contains("opengl")) {
-                throw new IllegalStateException("device courant non OpenGL");
+            if (current == null) {
+                throw new IllegalStateException("device OpenGL absent");
             }
             glDevice = current;
+            BlazeShaders.source(source);
             if (AUTO && org.xaltar.xalvulkan.IrisState.installed()
                     && org.xaltar.xalvulkan.IrisState.active()) {
-                LOG.info("Blaze3D Vulkan (auto) : shaderpack Iris actif → OpenGL");
+                LOG.info("Blaze3D Vulkan (auto) : shaderpack Iris actif, OpenGL au demarrage");
                 return false;
             }
-            if (BlazeShaders.source() == null) {
-                BlazeShaders.source(new BlazeShaderSource(
-                        net.minecraft.client.Minecraft.getInstance().getResourceManager()));
-            }
             vkDevice = VkBlazeDevice.create();
-            deviceField.set(null, vkDevice);
-            active = true;
-            resizePending = true;
-            LOG.info("Blaze3D Vulkan : backend natif actif (" + vkDevice.getImplementationInformation() + ")");
+            return true;
         } catch (Throwable error) {
             failed = true;
             LOG.warn("Blaze3D Vulkan indisponible, repli OpenGL : " + error);
-            restoreGl();
+            return false;
         }
-        return active;
+    }
+
+    /** Device Vulkan a installer dans {@code RenderSystem.DEVICE}. */
+    public static GpuDevice vkDevice() {
+        return vkDevice;
+    }
+
+    /**
+     * Appele juste apres la bascule de DEVICE : re-heberge les ressources persistantes creees
+     * par initRenderer sur l'ancien device (UBO statiques, DynamicUniforms, samplers).
+     */
+    public static void afterInstall() {
+        try {
+            rehomeRenderSystemState();
+            if (RenderSystem.getSamplerCache() != null) {
+                RenderSystem.getSamplerCache().initialize();
+            }
+        } catch (Throwable error) {
+            fail(error);
+            return;
+        }
+        active = true;
+        LOG.info("Blaze3D Vulkan : backend natif actif (" + vkDevice.getImplementationInformation() + ")");
+    }
+
+    private static void rehomeRenderSystemState() throws Exception {
+        for (Field field : RenderSystem.class.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers()) || Modifier.isFinal(field.getModifiers())) {
+                continue;
+            }
+            if (field.getType() == GpuBufferSlice.class) {
+                field.setAccessible(true);
+                if (field.get(null) instanceof GpuBufferSlice slice) {
+                    GpuBuffer buffer = slice.buffer();
+                    if (buffer != null && !(buffer instanceof BlazeResources.BlazeBuffer)) {
+                        GpuBuffer fresh = vkDevice.createBuffer(() -> "XalVulkan RenderSystem UBO",
+                                buffer.usage(), buffer.size());
+                        field.set(null, fresh.slice(slice.offset(), slice.length()));
+                    }
+                }
+            } else if (field.getType() == DynamicUniforms.class) {
+                field.setAccessible(true);
+                field.set(null, new DynamicUniforms());
+            }
+        }
     }
 
     private static Field findDeviceField() {
@@ -107,52 +146,12 @@ public final class Blaze {
         return null;
     }
 
-    /** Hook appelé à chaque flip : installe le device si demandé, vrai si Vulkan a présenté. */
+    /** Hook appele a chaque flip : vrai si Vulkan a presente la frame. */
     public static boolean presentHook() {
-        if (!REQUESTED) {
-            return false;
-        }
-        if (AUTO) {
-            maybeHotSwap();
-        }
-        if (!active) {
-            tryInstall();
-        }
-        return consumePresented();
+        return REQUESTED && consumePresented();
     }
 
-    /** Bascule à chaud selon l'état des shaderpacks Iris (mode {@code auto}). */
-    private static void maybeHotSwap() {
-        long now = System.nanoTime();
-        if (now < nextIrisPoll) {
-            return;
-        }
-        nextIrisPoll = now + 100_000_000L;
-        boolean shaders = org.xaltar.xalvulkan.IrisState.installed()
-                && org.xaltar.xalvulkan.IrisState.active();
-        if (shaders && active) {
-            active = false;
-            restoreGl();
-            resizePending = true;
-            LOG.info("Blaze3D Vulkan : shaderpack Iris actif → retour OpenGL (flip natif)");
-        } else if (!shaders && !active && !failed && tried && glDevice != null && deviceField != null) {
-            try {
-                if (vkDevice == null) {
-                    vkDevice = VkBlazeDevice.create();
-                }
-                deviceField.set(null, vkDevice);
-                active = true;
-                resizePending = true;
-                LOG.info("Blaze3D Vulkan : shaders Iris coupés → backend Vulkan réactivé");
-            } catch (Throwable error) {
-                failed = true;
-                LOG.warn("Blaze3D Vulkan : réactivation impossible : " + error);
-                restoreGl();
-            }
-        }
-    }
-
-    /** Hook appelé au tick : vrai si les cibles doivent être recréées (bascule de device). */
+    /** Hook appele au tick : vrai si les cibles doivent etre recreees. */
     public static boolean resizeHook() {
         return REQUESTED && consumeResize();
     }
@@ -165,26 +164,26 @@ public final class Blaze {
         return failed;
     }
 
-    /** Le backend a présenté la frame : annuler le flip OpenGL. */
+    /** Le backend a presente la frame : annuler le flip OpenGL. */
     public static void markPresented() {
         presented = true;
     }
 
-    /** Consommé par {@code XalVulkan.presentFrame}. */
+    /** Consomme par {@code XalVulkan.presentFrame}. */
     public static boolean consumePresented() {
         boolean value = presented && active;
         presented = false;
         return value;
     }
 
-    /** Consommé par le mixin Minecraft : reconstruction des cibles après bascule. */
+    /** Consomme par le mixin Minecraft : reconstruction des cibles apres bascule. */
     public static boolean consumeResize() {
         boolean value = resizePending;
         resizePending = false;
         return value;
     }
 
-    /** Erreur fatale pendant une frame : retour immédiat à OpenGL, sans crash. */
+    /** Erreur fatale pendant une frame : retour immediat a OpenGL, sans crash. */
     public static void fail(Throwable error) {
         if (failed) {
             return;
@@ -214,7 +213,7 @@ public final class Blaze {
         encoder = value;
     }
 
-    /** Une image/vue détruite : purge son layout et les framebuffers associés. */
+    /** Une image/vue detruite : purge son layout et les framebuffers associes. */
     static void forget(long handle) {
         VkBlazeEncoder current = encoder;
         if (current != null) {

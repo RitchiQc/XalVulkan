@@ -470,20 +470,45 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public void writeToBuffer(GpuBufferSlice slice, ByteBuffer data) {
         if (!(slice.buffer() instanceof BlazeResources.BlazeBuffer buffer)) {
-            throw new IllegalArgumentException("buffer etranger au backend Vulkan");
+            foreign("writeToBuffer");
+            return;
         }
-        ByteBuffer source = data.duplicate();
-        int length = (int) Math.min(source.remaining(), slice.length());
-        ByteBuffer target = buffer.view.duplicate();
-        target.position((int) slice.offset());
-        if (source.hasArray()) {
-            target.put(source.array(), source.arrayOffset() + source.position(), length);
-        } else {
-            int limit = source.limit();
-            source.limit(source.position() + length);
-            target.put(source);
-            source.limit(limit);
+        try {
+            ByteBuffer source = data.duplicate();
+            int length = (int) Math.min(source.remaining(), slice.length());
+            ByteBuffer target = buffer.view.duplicate();
+            target.position((int) slice.offset());
+            if (source.hasArray()) {
+                target.put(source.array(), source.arrayOffset() + source.position(), length);
+            } else {
+                int limit = source.limit();
+                source.limit(source.position() + length);
+                target.put(source);
+                source.limit(limit);
+            }
+        } catch (Throwable error) {
+            Blaze.fail(new IllegalStateException("Blaze3D Vulkan writeToBuffer : " + error, error));
         }
+    }
+
+    /** Buffer cree par un autre backend (GL) : repli propre au lieu d'une exception. */
+    private static void foreign(String operation) {
+        Blaze.fail(new IllegalStateException("Blaze3D Vulkan " + operation
+                + " sur un buffer cree par un autre backend"));
+    }
+
+    private static GpuBuffer.MappedView detached(long length) {
+        ByteBuffer scratch = ByteBuffer.allocateDirect((int) Math.max(16L, Math.min(length, 1L << 20)));
+        return new GpuBuffer.MappedView() {
+            @Override
+            public ByteBuffer data() {
+                return scratch;
+            }
+
+            @Override
+            public void close() {
+            }
+        };
     }
 
     @Override
@@ -494,7 +519,8 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public GpuBuffer.MappedView mapBuffer(GpuBufferSlice slice, boolean read, boolean write) {
         if (!(slice.buffer() instanceof BlazeResources.BlazeBuffer buffer)) {
-            throw new IllegalArgumentException("buffer etranger au backend Vulkan");
+            foreign("mapBuffer");
+            return detached(slice.length());
         }
         ByteBuffer view = buffer.view.duplicate();
         int offset = (int) slice.offset();
@@ -514,8 +540,11 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     @Override
     public void copyToBuffer(GpuBufferSlice source, GpuBufferSlice destination) {
-        BlazeResources.BlazeBuffer from = (BlazeResources.BlazeBuffer) source.buffer();
-        BlazeResources.BlazeBuffer to = (BlazeResources.BlazeBuffer) destination.buffer();
+        if (!(source.buffer() instanceof BlazeResources.BlazeBuffer from)
+                || !(destination.buffer() instanceof BlazeResources.BlazeBuffer to)) {
+            foreign("copyToBuffer");
+            return;
+        }
         ByteBuffer src = from.view.duplicate();
         src.position((int) source.offset());
         src.limit((int) Math.min(from.view.capacity(), source.offset() + source.length()));
@@ -689,8 +718,11 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public void copyTextureToBuffer(GpuTexture texture, GpuBuffer buffer, long offset, Runnable callback,
             int mipLevel, int x, int y, int width, int height) {
-        BlazeTextures.BlazeTexture source = (BlazeTextures.BlazeTexture) texture;
-        BlazeResources.BlazeBuffer target = (BlazeResources.BlazeBuffer) buffer;
+        if (!(texture instanceof BlazeTextures.BlazeTexture source)
+                || !(buffer instanceof BlazeResources.BlazeBuffer target)) {
+            foreign("copyTextureToBuffer");
+            return;
+        }
         transition(source.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         try (MemoryStack stack = stackPush()) {
             VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
@@ -711,8 +743,11 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public void copyTextureToTexture(GpuTexture source, GpuTexture destination, int mipLevel, int x, int y,
             int width, int height, int sourceX, int sourceY) {
-        BlazeTextures.BlazeTexture from = (BlazeTextures.BlazeTexture) source;
-        BlazeTextures.BlazeTexture to = (BlazeTextures.BlazeTexture) destination;
+        if (!(source instanceof BlazeTextures.BlazeTexture from)
+                || !(destination instanceof BlazeTextures.BlazeTexture to)) {
+            foreign("copyTextureToTexture");
+            return;
+        }
         transition(from.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         transition(to.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         try (MemoryStack stack = stackPush()) {

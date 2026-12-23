@@ -128,7 +128,8 @@ final class BlazePass implements RenderPass {
         }
         if (!(texture instanceof BlazeTextures.BlazeTextureView view)
                 || !(sampler instanceof BlazeSampler blaze)) {
-            throw new IllegalArgumentException("texture/sampler étrangers au backend Vulkan");
+            Blaze.fail(new IllegalStateException("texture ou sampler etranger au backend Vulkan"));
+            return;
         }
         views.put(index, view.view);
         samplers.put(index, blaze.handle);
@@ -150,7 +151,8 @@ final class BlazePass implements RenderPass {
             return;
         }
         if (!(slice.buffer() instanceof BlazeResources.BlazeBuffer buffer)) {
-            throw new IllegalArgumentException("uniform étranger au backend Vulkan");
+            Blaze.fail(new IllegalStateException("uniform etranger au backend Vulkan"));
+            return;
         }
         uniforms.put(index, new long[] {buffer.buffer, slice.offset(), slice.length()});
         dirty = true;
@@ -195,7 +197,8 @@ final class BlazePass implements RenderPass {
             return;
         }
         if (!(buffer instanceof BlazeResources.BlazeBuffer blaze)) {
-            throw new IllegalArgumentException("buffer étranger au backend Vulkan");
+            Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
+            return;
         }
         try (MemoryStack stack = stackPush()) {
             vkCmdBindVertexBuffers(cmd, slot, stack.longs(blaze.buffer), stack.longs(0L));
@@ -208,7 +211,8 @@ final class BlazePass implements RenderPass {
             return;
         }
         if (!(buffer instanceof BlazeResources.BlazeBuffer blaze)) {
-            throw new IllegalArgumentException("buffer étranger au backend Vulkan");
+            Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
+            return;
         }
         vkCmdBindIndexBuffer(cmd, blaze.buffer, 0L, BlazeState.indexType(type.bytes));
     }

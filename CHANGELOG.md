@@ -1,4 +1,10 @@
 # Changelog
+## 0.19.0 (Phase 2.1 - installation dans initRenderer + gardes anti-crash)
+
+- **Installation au bon moment** : mixin `RenderSystemInitMixin` (config `xalvulkan.blaze.mixins.json`, chargee uniquement en 1.21.11) injecte a la fin de `RenderSystem.initRenderer`. Le `VkBlazeDevice` remplace `DEVICE` avant la creation de toute ressource GPU, et les buffers statiques de `RenderSystem` (`GpuBufferSlice`), `DynamicUniforms` ainsi que le `SamplerCache` sont re-heberges sur le device Vulkan (recherche par type, independante du mapping). Corrige le crash `buffer etranger au backend Vulkan`.
+- **`-Dxalvulkan.blaze=auto`** : decision au demarrage uniquement (OpenGL si un shaderpack Iris est actif) ; bascule a chaud retiree (melangeait des ressources des deux backends).
+- **Gardes anti-crash** : `writeToBuffer`, `mapBuffer`, `copyToBuffer`, `copyTextureToBuffer`, `copyTextureToTexture`, `createTextureView` et les liaisons de `RenderPass` ne levent plus d'exception sur une ressource d'un autre backend : `Blaze.fail()` puis repli OpenGL.
+- Gradle : entree mixin conditionnelle `${blaze_mixins}` dans `fabric.mod.json`, json mixin exclu du build 26.1.
 ## 0.18.2 (Phase 2.1 — vues cubemap + limites documentées)
 
 - **Vues cubemap** : BlazeTextureView crée une vue VK_IMAGE_VIEW_TYPE_CUBE (6 couches) pour les textures USAGE_CUBEMAP_COMPATIBLE à 6 couches.
