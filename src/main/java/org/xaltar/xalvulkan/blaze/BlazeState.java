@@ -1,5 +1,11 @@
 package org.xaltar.xalvulkan.blaze;
 
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
+
+import java.util.ArrayList;
+import java.util.List;
+
 import static org.lwjgl.vulkan.VK10.*;
 
 /** Tables de conversion pures Blaze3D → Vulkan (Phase 2, socle). Sans type Minecraft : noms d'énumération passés en texte, compatible 1.21.11 / 26.1, testable sans GPU. */
@@ -97,6 +103,27 @@ public final class BlazeState {
         };
     }
 
+    public static int blendFactor(String factor) {
+        return switch (factor) {
+            case "ZERO" -> VK_BLEND_FACTOR_ZERO;
+            case "ONE" -> VK_BLEND_FACTOR_ONE;
+            case "SRC_COLOR" -> VK_BLEND_FACTOR_SRC_COLOR;
+            case "ONE_MINUS_SRC_COLOR" -> VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+            case "SRC_ALPHA" -> VK_BLEND_FACTOR_SRC_ALPHA;
+            case "ONE_MINUS_SRC_ALPHA" -> VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            case "SRC_ALPHA_SATURATE" -> VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+            case "DST_COLOR" -> VK_BLEND_FACTOR_DST_COLOR;
+            case "ONE_MINUS_DST_COLOR" -> VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+            case "DST_ALPHA" -> VK_BLEND_FACTOR_DST_ALPHA;
+            case "ONE_MINUS_DST_ALPHA" -> VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+            case "CONSTANT_COLOR" -> VK_BLEND_FACTOR_CONSTANT_COLOR;
+            case "ONE_MINUS_CONSTANT_COLOR" -> VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+            case "CONSTANT_ALPHA" -> VK_BLEND_FACTOR_CONSTANT_ALPHA;
+            case "ONE_MINUS_CONSTANT_ALPHA" -> VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+            default -> throw new IllegalArgumentException("blend inconnu : " + factor);
+        };
+    }
+
     public static int addressMode(String mode) {
         return "REPEAT".equals(mode)
                 ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -104,5 +131,36 @@ public final class BlazeState {
 
     public static int filter(String mode) {
         return "LINEAR".equals(mode) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    }
+
+    /** Attributs d'un {@link VertexFormat} dans l'ordre des éléments (localisation = index). */
+    public static List<VertexInput> vertexInputs(VertexFormat format) {
+        List<VertexInput> inputs = new ArrayList<>();
+        List<VertexFormatElement> elements = format.getElements();
+        for (int index = 0; index < elements.size(); index++) {
+            VertexFormatElement element = elements.get(index);
+            inputs.add(new VertexInput(index, elementFormat(element), format.getOffset(element)));
+        }
+        return inputs;
+    }
+
+    static int elementFormat(VertexFormatElement element) {
+        int count = Math.max(1, Math.min(4, element.count()));
+        return switch (element.type()) {
+            case FLOAT -> switch (count) {
+                case 1 -> VK_FORMAT_R32_SFLOAT;
+                case 2 -> VK_FORMAT_R32G32_SFLOAT;
+                case 3 -> VK_FORMAT_R32G32B32_SFLOAT;
+                default -> VK_FORMAT_R32G32B32A32_SFLOAT;
+            };
+            case UBYTE -> count == 4 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8_UNORM;
+            case BYTE -> count == 4 ? VK_FORMAT_R8G8B8A8_SNORM : VK_FORMAT_R8_SNORM;
+            case USHORT -> count == 4 ? VK_FORMAT_R16G16B16A16_UNORM
+                    : count == 2 ? VK_FORMAT_R16G16_UNORM : VK_FORMAT_R16_UNORM;
+            case SHORT -> count == 4 ? VK_FORMAT_R16G16B16A16_SNORM
+                    : count == 2 ? VK_FORMAT_R16G16_SNORM : VK_FORMAT_R16_SNORM;
+            case UINT -> count == 1 ? VK_FORMAT_R32_UINT : VK_FORMAT_R32G32B32A32_UINT;
+            case INT -> count == 1 ? VK_FORMAT_R32_SINT : VK_FORMAT_R32G32B32A32_SINT;
+        };
     }
 }

@@ -782,6 +782,21 @@ public final class XalVulkan implements ClientModInitializer {
         return report;
     }
 
+    /** Swapchain Vulkan courante (utilisée par le backend Blaze3D pour présenter). */
+    public static Swapchain vulkanSwapchain() {
+        return swapchain;
+    }
+
+    /** Handle GLFW de la fenêtre du jeu. */
+    public static long glfwWindowHandle() {
+        return windowHandle;
+    }
+
+    /** Recrée la swapchain à la taille demandée (redimensionnement du backend Blaze3D). */
+    public static void rebuildSwapchain(int width, int height) {
+        recreateForSize(width, height);
+    }
+
     public static VulkanContext context() {
         return context;
     }

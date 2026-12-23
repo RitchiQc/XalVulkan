@@ -21,6 +21,7 @@ public final class Blaze {
     public static final boolean REQUESTED = MODE != null;
     public static final boolean AUTO = "auto".equals(MODE);
 
+    private static volatile VkBlazeEncoder encoder;
     private static Field deviceField;
     private static GpuDevice glDevice;
     private static VkBlazeDevice vkDevice;
@@ -29,6 +30,7 @@ public final class Blaze {
     private static boolean failed;
     private static boolean presented;
     private static boolean resizePending;
+    private static long nextIrisPoll;
 
     private Blaze() {
     }
@@ -73,6 +75,15 @@ public final class Blaze {
                 throw new IllegalStateException("device courant non OpenGL");
             }
             glDevice = current;
+            if (AUTO && org.xaltar.xalvulkan.IrisState.installed()
+                    && org.xaltar.xalvulkan.IrisState.active()) {
+                LOG.info("Blaze3D Vulkan (auto) : shaderpack Iris actif → OpenGL");
+                return false;
+            }
+            if (BlazeShaders.source() == null) {
+                BlazeShaders.source(new BlazeShaderSource(
+                        net.minecraft.client.Minecraft.getInstance().getResourceManager()));
+            }
             vkDevice = VkBlazeDevice.create();
             deviceField.set(null, vkDevice);
             active = true;
@@ -101,10 +112,44 @@ public final class Blaze {
         if (!REQUESTED) {
             return false;
         }
+        if (AUTO) {
+            maybeHotSwap();
+        }
         if (!active) {
             tryInstall();
         }
         return consumePresented();
+    }
+
+    /** Bascule à chaud selon l'état des shaderpacks Iris (mode {@code auto}). */
+    private static void maybeHotSwap() {
+        long now = System.nanoTime();
+        if (now < nextIrisPoll) {
+            return;
+        }
+        nextIrisPoll = now + 100_000_000L;
+        boolean shaders = org.xaltar.xalvulkan.IrisState.installed()
+                && org.xaltar.xalvulkan.IrisState.active();
+        if (shaders && active) {
+            active = false;
+            restoreGl();
+            resizePending = true;
+            LOG.info("Blaze3D Vulkan : shaderpack Iris actif → retour OpenGL (flip natif)");
+        } else if (!shaders && !active && !failed && tried && glDevice != null && deviceField != null) {
+            try {
+                if (vkDevice == null) {
+                    vkDevice = VkBlazeDevice.create();
+                }
+                deviceField.set(null, vkDevice);
+                active = true;
+                resizePending = true;
+                LOG.info("Blaze3D Vulkan : shaders Iris coupés → backend Vulkan réactivé");
+            } catch (Throwable error) {
+                failed = true;
+                LOG.warn("Blaze3D Vulkan : réactivation impossible : " + error);
+                restoreGl();
+            }
+        }
     }
 
     /** Hook appelé au tick : vrai si les cibles doivent être recréées (bascule de device). */
@@ -162,6 +207,18 @@ public final class Blaze {
             deviceField.set(null, glDevice);
         } catch (Throwable error) {
             LOG.warn("Blaze3D Vulkan : restauration OpenGL impossible : " + error);
+        }
+    }
+
+    static void encoder(VkBlazeEncoder value) {
+        encoder = value;
+    }
+
+    /** Une image/vue détruite : purge son layout et les framebuffers associés. */
+    static void forget(long handle) {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.forget(handle);
         }
     }
 

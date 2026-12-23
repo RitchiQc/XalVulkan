@@ -79,6 +79,7 @@ final class BlazeTextures {
             VulkanContext context = Blaze.context();
             if (context != null) {
                 context.waitIdle();
+                Blaze.forget(image);
                 vkDestroyImage(context.device(), image, null);
                 vkFreeMemory(context.device(), memory, null);
             }
@@ -122,6 +123,7 @@ final class BlazeTextures {
             VulkanContext context = Blaze.context();
             if (context != null) {
                 context.waitIdle();
+                Blaze.forget(view);
                 vkDestroyImageView(context.device(), view, null);
             }
         }

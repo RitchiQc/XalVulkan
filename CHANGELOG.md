@@ -1,4 +1,12 @@
 # Changelog
+## 0.18.0 (Phase 2.1 — encodeur Vulkan complet et présentation)
+
+- **CommandEncoder Vulkan complet** : un command buffer primaire par frame, pool de descripteurs réinitialisé par frame, suivi des layouts par image, cache des render passes / framebuffers / sets, clear*, writeToBuffer, mapBuffer, copyToBuffer, writeToTexture (NativeImage + ByteBuffer, conversion RGBA8/RED8) avec staging et **génération de mipmaps**, copyTextureToBuffer (captures), copyTextureToTexture, fences, requêtes timer (stub).
+- **RenderPass Vulkan** (BlazePass) : viewport plein cadre à hauteur négative (convention OpenGL), scissor haut-gauche, pipelines compilés depuis RenderPipeline (patch GLSL → SPIR-V via shaderc : layout(set = 0, binding = n) sur samplers/UBO, layout(location = i) sur les entrées de sommets), états blend/depth/cull/topologie, descripteurs mis à jour avant chaque draw, draw, drawIndexed et drawMultipleIndexed.
+- **Présentation** (BlazePresenter) : blit shader plein écran (triangle) de la texture de frame vers la swapchain de XalVulkan, kQueuePresentKHR, inversion V compensée (-Dxalvulkan.blaze.flipv=false pour désactiver), recréation automatique au redimensionnement, flip OpenGL annulé quand Vulkan a présenté.
+- **Bascule à chaud** (-Dxalvulkan.blaze=auto) : retour OpenGL quand un shaderpack Iris est actif, réactivation quand il est coupé, reconstruction des cibles via MinecraftMixin.
+- **Filet anti-crash** : toute erreur (shader, pipeline, swapchain, upload) est capturée et déclenche Blaze.fail() → retour immédiat au GlDevice, sans exception dans Minecraft. Tests BlazeShadersTest (4) + BlazeStateTest (3) verts.
+
 ## 0.17.0 (Phase 2.0 — device Vulkan natif + ressources)
 
 - **GpuDevice Vulkan natif** (org.xaltar.xalvulkan.blaze) : VkBlazeDevice implémente l'abstraction GPU de Blaze3D 1.21.11 et crée textures, vues, samplers, buffers (hôte visibles/mappés) et fences sur le VulkanContext existant de XalVulkan.

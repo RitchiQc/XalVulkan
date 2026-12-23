@@ -12,7 +12,12 @@ import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.textures.TextureFormat;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.*;
 import org.xaltar.xalvulkan.vk.VulkanContext;
+
+import static org.lwjgl.system.MemoryStack.stackPush;
+import static org.lwjgl.vulkan.VK10.*;
 
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -32,7 +37,20 @@ final class VkBlazeDevice implements GpuDevice {
 
     private VkBlazeDevice(VulkanContext context) {
         this.context = context;
+        readFeatures(context);
         this.encoder = new VkBlazeEncoder(this, context);
+    }
+
+    private static void readFeatures(VulkanContext context) {
+        try (MemoryStack stack = stackPush()) {
+            VkPhysicalDeviceFeatures features = VkPhysicalDeviceFeatures.calloc(stack);
+            vkGetPhysicalDeviceFeatures(context.physical(), features);
+            BlazeFeatures.wireframe = features.fillModeNonSolid();
+            BlazeFeatures.anisotropy = features.samplerAnisotropy();
+            VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc(stack);
+            vkGetPhysicalDeviceProperties(context.physical(), properties);
+            BlazeFeatures.maxAnisotropy = properties.limits().maxSamplerAnisotropy();
+        }
     }
 
     static VkBlazeDevice create() {
@@ -55,7 +73,8 @@ final class VkBlazeDevice implements GpuDevice {
     @Override
     public GpuSampler createSampler(AddressMode addressU, AddressMode addressV,
             FilterMode min, FilterMode mag, int anisotropy, OptionalDouble maxLod) {
-        return new BlazeSampler(context, addressU, addressV, min, mag, anisotropy, maxLod, false);
+        return new BlazeSampler(context, addressU, addressV, min, mag, anisotropy, maxLod,
+                BlazeFeatures.anisotropy);
     }
 
     @Override
@@ -142,6 +161,7 @@ final class VkBlazeDevice implements GpuDevice {
 
     @Override
     public CompiledRenderPipeline precompilePipeline(RenderPipeline pipeline, ShaderSource source) {
+        BlazeShaders.source(source);
         return () -> !closed;
     }
 
@@ -156,7 +176,7 @@ final class VkBlazeDevice implements GpuDevice {
 
     @Override
     public int getMaxSupportedAnisotropy() {
-        return 1;
+        return BlazeFeatures.anisotropy ? Math.max(1, Math.round(BlazeFeatures.maxAnisotropy)) : 1;
     }
 
     @Override
@@ -167,5 +187,6 @@ final class VkBlazeDevice implements GpuDevice {
         closed = true;
         context.waitIdle();
         encoder.close();
+        Blaze.encoder(null);
     }
 }

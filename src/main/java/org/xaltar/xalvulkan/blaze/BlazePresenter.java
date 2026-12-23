@@ -1,0 +1,370 @@
+package org.xaltar.xalvulkan.blaze;
+
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.*;
+import org.xaltar.xalvulkan.XalVulkan;
+import org.xaltar.xalvulkan.nativevk.GlslToSpirv;
+import org.xaltar.xalvulkan.vk.Swapchain;
+import org.xaltar.xalvulkan.vk.VulkanContext;
+
+import java.nio.IntBuffer;
+import java.nio.LongBuffer;
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.lwjgl.glfw.GLFW.glfwGetFramebufferSize;
+import static org.lwjgl.system.MemoryStack.stackPush;
+import static org.lwjgl.vulkan.KHRSwapchain.*;
+import static org.lwjgl.vulkan.VK10.*;
+
+/** Presentation Vulkan du backend Blaze3D : blit plein ecran (shader) de la texture de frame du jeu vers une image de la swapchain de XalVulkan. */
+final class BlazePresenter implements AutoCloseable {
+    private static final String VERTEX = "#version 450\n"
+            + "layout(location = 0) out vec2 vUv;\n"
+            + "void main() {\n"
+            + "    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n"
+            + "    vUv = vec2(p.x * 0.5 + 0.5, %s);\n"
+            + "    gl_Position = vec4(p, 0.0, 1.0);\n"
+            + "}\n";
+    private static final String FRAGMENT = "#version 450\n"
+            + "layout(set = 0, binding = 0) uniform sampler2D Source;\n"
+            + "layout(location = 0) in vec2 vUv;\n"
+            + "layout(location = 0) out vec4 FragColor;\n"
+            + "void main() { FragColor = texture(Source, vUv); }\n";
+
+    private final VkBlazeEncoder enc;
+    private final VulkanContext context;
+    private final VkDevice vk;
+    private long setLayout;
+    private long pipelineLayout;
+    private long pipeline;
+    private long descriptorPool;
+    private long descriptorSet;
+    private long sampler;
+    private long renderPass;
+    private int pipelineFormat = -1;
+    private long cachedSwapchain;
+    private final Map<Long, Long> imageViews = new HashMap<>();
+    private final Map<Long, Long> framebuffers = new HashMap<>();
+
+    BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
+        this.enc = enc;
+        this.context = context;
+        this.vk = context.device();
+        createLayouts();
+    }
+
+    private void createLayouts() {
+        try (MemoryStack stack = stackPush()) {
+            VkDescriptorSetLayoutBinding.Buffer binding = VkDescriptorSetLayoutBinding.calloc(1, stack);
+            binding.get(0).binding(0).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
+            LongBuffer out = stack.mallocLong(1);
+            BlazeResources.check(vkCreateDescriptorSetLayout(vk, VkDescriptorSetLayoutCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO).pBindings(binding), null, out),
+                    "vkCreateDescriptorSetLayout (blaze present)");
+            setLayout = out.get(0);
+            BlazeResources.check(vkCreatePipelineLayout(vk, VkPipelineLayoutCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO).pSetLayouts(stack.longs(setLayout)),
+                    null, out), "vkCreatePipelineLayout (blaze present)");
+            pipelineLayout = out.get(0);
+            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(1, stack);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(4);
+            BlazeResources.check(vkCreateDescriptorPool(vk, VkDescriptorPoolCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(4).pPoolSizes(sizes), null, out),
+                    "vkCreateDescriptorPool (blaze present)");
+            descriptorPool = out.get(0);
+            BlazeResources.check(vkAllocateDescriptorSets(vk, VkDescriptorSetAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO).descriptorPool(descriptorPool)
+                    .pSetLayouts(stack.longs(setLayout)), out), "vkAllocateDescriptorSets (blaze present)");
+            descriptorSet = out.get(0);
+            VkSamplerCreateInfo samplerInfo = VkSamplerCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
+                    .magFilter(VK_FILTER_NEAREST).minFilter(VK_FILTER_NEAREST)
+                    .mipmapMode(VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                    .addressModeU(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeV(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .maxLod(VK_LOD_CLAMP_NONE);
+            BlazeResources.check(vkCreateSampler(vk, samplerInfo, null, out), "vkCreateSampler (blaze present)");
+            sampler = out.get(0);
+        }
+    }
+    void present(BlazeTextures.BlazeTextureView view) {
+        Swapchain swapchain = ensureSwapchain();
+        if (swapchain == null) {
+            return;
+        }
+        int index;
+        try (MemoryStack stack = stackPush()) {
+            IntBuffer out = stack.mallocInt(1);
+            int result = vkAcquireNextImageKHR(vk, swapchain.handle(), ~0L, swapchain.imageAvailable(),
+                    VK_NULL_HANDLE, out);
+            if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+                XalVulkan.rebuildSwapchain(swapchain.width(), swapchain.height());
+                return;
+            }
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+                throw new IllegalStateException("vkAcquireNextImageKHR a echoue (VkResult " + result + ")");
+            }
+            index = out.get(0);
+        }
+        long image = swapchain.images()[index];
+        int format = swapchain.format();
+        int width = swapchain.width();
+        int height = swapchain.height();
+        ensurePipeline(format);
+        updateDescriptor(view.view);
+        VkCommandBuffer cmd = enc.frame();
+        enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        long fb = framebuffer(image, format, width, height);
+        try (MemoryStack stack = stackPush()) {
+            VkRenderPassBeginInfo begin = VkRenderPassBeginInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
+                    .renderPass(renderPass).framebuffer(fb)
+                    .renderArea(a -> a.offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height)));
+            vkCmdBeginRenderPass(cmd, begin, VK_SUBPASS_CONTENTS_INLINE);
+            VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
+            viewport.get(0).x(0f).y(0f).width(width).height(height).minDepth(0f).maxDepth(1f);
+            vkCmdSetViewport(cmd, 0, viewport);
+            VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
+            scissor.get(0).offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height));
+            vkCmdSetScissor(cmd, 0, scissor);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
+                    stack.longs(descriptorSet), null);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRenderPass(cmd);
+        }
+        BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze present)");
+        enc.endFrame();
+        try (MemoryStack stack = stackPush()) {
+            LongBuffer wait = stack.longs(swapchain.imageAvailable());
+            IntBuffer stages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            PointerBuffer buffers = stack.pointers(enc.commandBufferHandle());
+            LongBuffer signal = stack.longs(swapchain.renderFinished());
+            VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                    .pWaitSemaphores(wait).pWaitDstStageMask(stages)
+                    .pCommandBuffers(buffers).pSignalSemaphores(signal);
+            BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence()),
+                    "vkQueueSubmit (blaze present)");
+            BlazeResources.check(vkWaitForFences(vk, swapchain.fence(), true, ~0L),
+                    "vkWaitForFences (blaze present)");
+            BlazeResources.check(vkResetFences(vk, swapchain.fence()), "vkResetFences (blaze)");
+            VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR).pWaitSemaphores(signal).swapchainCount(1)
+                    .pSwapchains(stack.longs(swapchain.handle())).pImageIndices(stack.ints(index));
+            int result = vkQueuePresentKHR(context.graphicsQueue(), presentInfo);
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+                throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + result + ")");
+            }
+        }
+        enc.releaseFrameResources();
+        Blaze.markPresented();
+    }
+
+    private Swapchain ensureSwapchain() {
+        Swapchain current = XalVulkan.vulkanSwapchain();
+        long window = XalVulkan.glfwWindowHandle();
+        if (current == null || window == 0L) {
+            return null;
+        }
+        try (MemoryStack stack = stackPush()) {
+            IntBuffer w = stack.mallocInt(1);
+            IntBuffer h = stack.mallocInt(1);
+            glfwGetFramebufferSize(window, w, h);
+            int width = w.get(0);
+            int height = h.get(0);
+            if (width > 0 && height > 0 && (width != current.width() || height != current.height())) {
+                XalVulkan.rebuildSwapchain(width, height);
+                current = XalVulkan.vulkanSwapchain();
+            }
+        }
+        if (current == null) {
+            return null;
+        }
+        if (cachedSwapchain != current.handle()) {
+            cachedSwapchain = current.handle();
+            for (long framebuffer : framebuffers.values()) {
+                vkDestroyFramebuffer(vk, framebuffer, null);
+            }
+            framebuffers.clear();
+            for (long imageView : imageViews.values()) {
+                vkDestroyImageView(vk, imageView, null);
+            }
+            imageViews.clear();
+        }
+        return current;
+    }
+    private void ensurePipeline(int format) {
+        if (pipeline != 0L && pipelineFormat == format) {
+            return;
+        }
+        try (MemoryStack stack = stackPush()) {
+            vkDeviceWaitIdle(vk);
+            for (long framebuffer : framebuffers.values()) {
+                vkDestroyFramebuffer(vk, framebuffer, null);
+            }
+            framebuffers.clear();
+            if (pipeline != 0L) {
+                vkDestroyPipeline(vk, pipeline, null);
+                pipeline = 0L;
+            }
+            if (renderPass != 0L) {
+                vkDestroyRenderPass(vk, renderPass, null);
+                renderPass = 0L;
+            }
+            LongBuffer out = stack.mallocLong(1);
+            VkAttachmentDescription.Buffer att = VkAttachmentDescription.calloc(1, stack);
+            att.get(0).format(format).samples(VK_SAMPLE_COUNT_1_BIT)
+                    .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                    .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED).finalLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            VkAttachmentReference.Buffer ref = VkAttachmentReference.calloc(1, stack);
+            ref.get(0).attachment(0).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
+            subpass.get(0).pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS)
+                    .colorAttachmentCount(1).pColorAttachments(ref);
+            VkSubpassDependency.Buffer dep = VkSubpassDependency.calloc(2, stack);
+            dep.get(0).srcSubpass(VK_SUBPASS_EXTERNAL).dstSubpass(0)
+                    .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+                    .dstStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+                    .srcAccessMask(0).dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+            dep.get(1).srcSubpass(0).dstSubpass(VK_SUBPASS_EXTERNAL)
+                    .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+                    .dstStageMask(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT)
+                    .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT).dstAccessMask(0);
+            BlazeResources.check(vkCreateRenderPass(vk, VkRenderPassCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO).pAttachments(att)
+                    .pSubpasses(subpass).pDependencies(dep), null, out),
+                    "vkCreateRenderPass (blaze present)");
+            renderPass = out.get(0);
+            byte[] vert = GlslToSpirv.compile("blaze-present:v", true, String.format(VERTEX,
+                    BlazeFeatures.presentFlipV ? "0.5 - p.y * 0.5" : "p.y * 0.5 + 0.5"));
+            byte[] frag = GlslToSpirv.compile("blaze-present:f", false, FRAGMENT);
+            long vertModule = BlazePipelines.module(vk, stack, vert, out);
+            long fragModule = BlazePipelines.module(vk, stack, frag, out);
+            try {
+                java.nio.ByteBuffer mainName = stack.UTF8("main");
+                VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+                stages.get(0).sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                        .stage(VK_SHADER_STAGE_VERTEX_BIT).module(vertModule).pName(mainName);
+                stages.get(1).sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                        .stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(fragModule).pName(mainName);
+                VkPipelineVertexInputStateCreateInfo vertexInput =
+                        VkPipelineVertexInputStateCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+                VkPipelineInputAssemblyStateCreateInfo assembly =
+                        VkPipelineInputAssemblyStateCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO)
+                                .topology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                VkPipelineViewportStateCreateInfo viewport = VkPipelineViewportStateCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO)
+                        .viewportCount(1).scissorCount(1);
+                VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
+                        .polygonMode(VK_POLYGON_MODE_FILL).cullMode(VK_CULL_MODE_NONE)
+                        .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE).lineWidth(1.0f);
+                VkPipelineMultisampleStateCreateInfo multisample =
+                        VkPipelineMultisampleStateCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
+                                .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
+                VkPipelineColorBlendAttachmentState.Buffer attachment =
+                        VkPipelineColorBlendAttachmentState.calloc(1, stack);
+                attachment.get(0).blendEnable(false).colorWriteMask(0xF);
+                VkPipelineColorBlendStateCreateInfo colorBlend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)
+                        .pAttachments(attachment);
+                VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
+                        .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR));
+                VkGraphicsPipelineCreateInfo.Buffer info = VkGraphicsPipelineCreateInfo.calloc(1, stack);
+                info.get(0).sType(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO).pStages(stages)
+                        .pVertexInputState(vertexInput).pInputAssemblyState(assembly)
+                        .pViewportState(viewport).pRasterizationState(raster)
+                        .pMultisampleState(multisample).pColorBlendState(colorBlend)
+                        .pDynamicState(dynamic).layout(pipelineLayout).renderPass(renderPass).subpass(0);
+                BlazeResources.check(vkCreateGraphicsPipelines(vk, VK_NULL_HANDLE, info, null, out),
+                        "vkCreateGraphicsPipelines (blaze present)");
+                pipeline = out.get(0);
+                pipelineFormat = format;
+            } finally {
+                vkDestroyShaderModule(vk, vertModule, null);
+                vkDestroyShaderModule(vk, fragModule, null);
+            }
+        }
+    }
+
+    private long framebuffer(long image, int format, int width, int height) {
+        Long existing = framebuffers.get(image);
+        if (existing != null) {
+            return existing;
+        }
+        try (MemoryStack stack = stackPush()) {
+            LongBuffer out = stack.mallocLong(1);
+            Long imageView = imageViews.get(image);
+            if (imageView == null) {
+                BlazeResources.check(vkCreateImageView(vk, VkImageViewCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO).image(image)
+                        .viewType(VK_IMAGE_VIEW_TYPE_2D).format(format)
+                        .subresourceRange(r -> r.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0)
+                                .levelCount(1).baseArrayLayer(0).layerCount(1)), null, out),
+                        "vkCreateImageView (blaze present)");
+                imageView = out.get(0);
+                imageViews.put(image, imageView);
+            }
+            BlazeResources.check(vkCreateFramebuffer(vk, VkFramebufferCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO).renderPass(renderPass)
+                    .pAttachments(stack.longs(imageView)).width(width).height(height).layers(1), null, out),
+                    "vkCreateFramebuffer (blaze present)");
+            framebuffers.put(image, out.get(0));
+            return out.get(0);
+        }
+    }
+
+    private void updateDescriptor(long textureView) {
+        try (MemoryStack stack = stackPush()) {
+            VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
+            image.get(0).sampler(sampler).imageView(textureView)
+                    .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
+            write.get(0).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(descriptorSet).dstBinding(0)
+                    .descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .pImageInfo(image);
+            vkUpdateDescriptorSets(vk, write, null);
+        }
+    }
+
+    @Override
+    public void close() {
+        vkDeviceWaitIdle(vk);
+        for (long framebuffer : framebuffers.values()) {
+            vkDestroyFramebuffer(vk, framebuffer, null);
+        }
+        framebuffers.clear();
+        for (long imageView : imageViews.values()) {
+            vkDestroyImageView(vk, imageView, null);
+        }
+        imageViews.clear();
+        if (pipeline != 0L) {
+            vkDestroyPipeline(vk, pipeline, null);
+        }
+        if (renderPass != 0L) {
+            vkDestroyRenderPass(vk, renderPass, null);
+        }
+        if (pipelineLayout != 0L) {
+            vkDestroyPipelineLayout(vk, pipelineLayout, null);
+        }
+        if (setLayout != 0L) {
+            vkDestroyDescriptorSetLayout(vk, setLayout, null);
+        }
+        if (sampler != 0L) {
+            vkDestroySampler(vk, sampler, null);
+        }
+        if (descriptorPool != 0L) {
+            vkDestroyDescriptorPool(vk, descriptorPool, null);
+        }
+    }
+}

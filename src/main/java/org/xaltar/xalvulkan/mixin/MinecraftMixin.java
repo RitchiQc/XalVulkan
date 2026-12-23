@@ -28,4 +28,17 @@ public abstract class MinecraftMixin {
             }
         }
     }
+
+    @Inject(method = "tick", at = @At("HEAD"))
+    private void xalvulkan$blazeResize(CallbackInfo info) {
+        if (BlazeBridge.resizePending()) {
+            Minecraft minecraft = (Minecraft) (Object) this;
+            //? if <26.1 {
+            /*minecraft.resizeDisplay();
+            *///?}
+            //? if >=26.1 {
+            minecraft.resizeGui();
+            //?}
+        }
+    }
 }
