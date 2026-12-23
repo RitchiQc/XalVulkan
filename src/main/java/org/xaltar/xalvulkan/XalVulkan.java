@@ -67,6 +67,8 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile long nativeWindowStart;
     private static volatile long demoWindowStartNanos;
     private static volatile long demoWindowFrames;
+    private static final int[] demoRecentPhases = new int[4];
+    private static int demoPhaseCursor;
     private static final long DEMO_REPORT_NANOS = 2_000_000_000L;
 
     @Override
@@ -475,6 +477,7 @@ public final class XalVulkan implements ClientModInitializer {
                     long count = ++frameCount;
                     long now = System.nanoTime();
                     int phase = NativeTexturedQuadPresenter.patternPhase(now - frameStartNanos);
+                    demoRecentPhases[demoPhaseCursor++ & 3] = phase;
                     presenter.renderAndPresent(NativeTexturedQuadPresenter.patternForPhase(phase));
                     if (count == 1L) {
                         LOG.info("Natif (nativevk) : première frame présentée (phase " + phase + "/"
@@ -489,10 +492,15 @@ public final class XalVulkan implements ClientModInitializer {
                         long fps = window > 0 ? Math.round(demoWindowFrames / window) : 0;
                         double elapsed = (now - frameStartNanos) / 1_000_000_000.0;
                         LOG.info(String.format(java.util.Locale.ROOT,
-                                "Natif (nativevk) : %d frames, %d FPS, t=%.2f s,"
-                                        + " présent %.2f ms (dernière frame), phase %d/%d",
+                                "Natif (nativevk) : %d frames, %d FPS, t=%.3f s,"
+                                        + " présent %.2f ms (dernière frame), phase %d/%d,"
+                                        + " phases des 4 dernières frames %d,%d,%d,%d",
                                 count, fps, elapsed, presenter.presentNanos() / 1_000_000.0, phase,
-                                NativeTexturedQuadPresenter.PATTERN_PHASES));
+                                NativeTexturedQuadPresenter.PATTERN_PHASES,
+                                demoRecentPhases[demoPhaseCursor & 3],
+                                demoRecentPhases[(demoPhaseCursor + 1) & 3],
+                                demoRecentPhases[(demoPhaseCursor + 2) & 3],
+                                demoRecentPhases[(demoPhaseCursor + 3) & 3]));
                         demoWindowStartNanos = now;
                         demoWindowFrames = 0;
                     }

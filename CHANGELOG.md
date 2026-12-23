@@ -1,4 +1,8 @@
 # Changelog
+## 0.15.11
+
+- **Preuve du défilement dans les logs** : la ligne de cadence (toutes les 2 s) ajoute `phases des 4 dernières frames a,b,c,d` — la progression de ces 4 phases consécutives montre directement que le damier avance (une phase toutes les 31,25 ms) et que la texture est bien ré-uploadée à chaque frame. `t` passe à 3 décimales. Sans cela, un rapport périodique régulier peut s'aliaser avec la période du damier (2,000 s = 64 px = 4 périodes pile à 32 px/s).
+
 ## 0.15.10
 
 - **Cadence de la démo loguée toutes les 2 s (et non plus toutes les 300 frames)** : une session courte ne produisait aucune ligne. Format : `Natif (nativevk) : 412 frames, 58 FPS, t=6.94 s, présent 15.92 ms (dernière frame), phase 11/16` — `t` est le temps écoulé depuis le démarrage de la démo, `phase` la phase courante du damier.
