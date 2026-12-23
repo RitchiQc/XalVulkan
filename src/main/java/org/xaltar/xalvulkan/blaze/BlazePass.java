@@ -48,7 +48,7 @@ final class BlazePass implements RenderPass {
     private int bindTexTrace;
     private int guiTextDump;
     private static int guiTextSeq;
-    private static int seqDump;
+    private static final Map<String, Integer> seqCounts = new java.util.concurrent.ConcurrentHashMap<>();
     static volatile boolean menuSeqOn;
     private int vdump;
     private int guiDump;
@@ -358,18 +358,24 @@ final class BlazePass implements RenderPass {
         }
         Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
         String locSeq = String.valueOf(pipeline.source().getLocation());
+        if (QUAD_TRACE && menuSeqOn) {
+            String key = locSeq + "|" + lastTexture;
+            int seen = seqCounts.merge(key, 1, Integer::sum);
+            if (seen <= 6) {
+                try {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(
+                            System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
+                            "SEQ " + locSeq + " n=" + indexCount + " tex=" + lastTexture
+                                    + " target=" + targetLabel + " pass=" + width + "x" + height
+                                    + " views=" + views.keySet() + " uniforms=" + uniforms.keySet()
+                                    + System.lineSeparator(),
+                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                } catch (Exception ignored) {
+                }
+            }
+        }
         if (locSeq.contains("gui_textured")) {
             menuSeqOn = true;
-        }
-        if (QUAD_TRACE && menuSeqOn && seqDump++ < 30) {
-            try {
-                java.nio.file.Files.writeString(java.nio.file.Path.of(
-                        System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
-                        "SEQ " + seqDump + " " + pipeline.source().getLocation() + " n=" + indexCount
-                                + " tex=" + lastTexture + System.lineSeparator(),
-                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
-            } catch (Exception ignored) {
-            }
         }
         if (QUAD_TRACE && lastVertex != null && lastIndex != null
                 && "minecraft:pipeline/gui_text".equals(String.valueOf(pipeline.source().getLocation()))) {
@@ -467,6 +473,23 @@ final class BlazePass implements RenderPass {
         }
         if (drawTrace++ < 8) {
             Blaze.trace("draw " + vertexCount + " first " + firstVertex);
+        }
+        if (QUAD_TRACE) {
+            String key = "D|" + pipeline.source().getLocation() + "|" + lastTexture;
+            int seen = seqCounts.merge(key, 1, Integer::sum);
+            if (seen <= 2) {
+                try {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(
+                            System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
+                            "SEQDRAW " + pipeline.source().getLocation() + " n=" + vertexCount
+                                    + " tex=" + lastTexture + " target=" + targetLabel
+                                    + " pass=" + width + "x" + height
+                                    + " views=" + views.keySet() + " uniforms=" + uniforms.keySet()
+                                    + System.lineSeparator(),
+                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                } catch (Exception ignored) {
+                }
+            }
         }
         vkCmdDraw(cmd, vertexCount, 1, firstVertex, 0);
     }
