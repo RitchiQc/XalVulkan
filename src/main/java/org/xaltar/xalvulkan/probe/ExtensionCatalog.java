@@ -33,6 +33,8 @@ public final class ExtensionCatalog {
             new Entry("VK_EXT_metal_surface", Role.SURFACE, Scope.INSTANCE, false, "surface macOS"),
             new Entry("VK_KHR_swapchain", Role.SWAPCHAIN, Scope.DEVICE, true, "échange d'images avec la fenêtre"),
             new Entry("VK_KHR_present_id", Role.SWAPCHAIN, Scope.DEVICE, false, "suivi des présentations"),
+            new Entry("VK_EXT_full_screen_exclusive", Role.SWAPCHAIN, Scope.DEVICE, false,
+                    "plein écran exclusif (présentation non plafonnée en fenêtré Windows)"),
             new Entry("VK_AMD_anti_lag", Role.LATENCY, Scope.DEVICE, false, "AMD Anti-Lag 2"),
             new Entry("VK_NV_low_latency2", Role.LATENCY, Scope.DEVICE, false, "NVIDIA Reflex"),
             new Entry("VK_EXT_hdr_metadata", Role.HDR, Scope.DEVICE, false, "métadonnées HDR"),

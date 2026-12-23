@@ -1,4 +1,10 @@
 # Changelog
+## 0.15.12
+
+- **Localisation du plafond à 60 FPS** : `présent 0.06 ms` dans le log 0.15.11 montre que `vkQueuePresentKHR` ne bloque pas — c'est `vkAcquireNextImageKHR` qui attend la libération d'une image de swapchain. Instrumentation ajoutée : `acquireNanos()` et `frameNanos()` (durée totale de `renderAndPresent`), loguées dans la ligne de cadence : `…, acquire 16.55 ms, présent 0.06 ms, frame 16.71 ms, phase 11/16, phases des 4 dernières frames 9,10,11,11`.
+- **Sonde : `VK_EXT_full_screen_exclusive` suivie** (`ExtensionCatalog`, rôle `SWAPCHAIN`) — condition pour un plein écran exclusif capable de dépasser le rafraîchissement en fenêtré Windows.
+- **Cache mémoire SPIR-V dans `GlslToSpirv.compile`** : les shaders d'un même source ne sont compilés qu'une fois (fini la recompilation des 2 shaders à chaque redimensionnement / recréation de presenter). Test `glsl_compilation_is_cached_by_source`.
+
 ## 0.15.11
 
 - **Preuve du défilement dans les logs** : la ligne de cadence (toutes les 2 s) ajoute `phases des 4 dernières frames a,b,c,d` — la progression de ces 4 phases consécutives montre directement que le damier avance (une phase toutes les 31,25 ms) et que la texture est bien ré-uploadée à chaque frame. `t` passe à 3 décimales. Sans cela, un rapport périodique régulier peut s'aliaser avec la période du damier (2,000 s = 64 px = 4 périodes pile à 32 px/s).

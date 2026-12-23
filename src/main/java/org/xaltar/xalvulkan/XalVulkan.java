@@ -493,9 +493,12 @@ public final class XalVulkan implements ClientModInitializer {
                         double elapsed = (now - frameStartNanos) / 1_000_000_000.0;
                         LOG.info(String.format(java.util.Locale.ROOT,
                                 "Natif (nativevk) : %d frames, %d FPS, t=%.3f s,"
-                                        + " présent %.2f ms (dernière frame), phase %d/%d,"
-                                        + " phases des 4 dernières frames %d,%d,%d,%d",
-                                count, fps, elapsed, presenter.presentNanos() / 1_000_000.0, phase,
+                                        + " acquire %.2f ms, présent %.2f ms, frame %.2f ms,"
+                                        + " phase %d/%d, phases des 4 dernières frames %d,%d,%d,%d",
+                                count, fps, elapsed,
+                                presenter.acquireNanos() / 1_000_000.0,
+                                presenter.presentNanos() / 1_000_000.0,
+                                presenter.frameNanos() / 1_000_000.0, phase,
                                 NativeTexturedQuadPresenter.PATTERN_PHASES,
                                 demoRecentPhases[demoPhaseCursor & 3],
                                 demoRecentPhases[(demoPhaseCursor + 1) & 3],

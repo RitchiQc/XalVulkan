@@ -103,6 +103,8 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     private final long sampler;
     private final long[] presentDone;
     private volatile long presentNanos;
+    private volatile long acquireNanos;
+    private volatile long frameNanos;
     private boolean closed;
 
     private NativeTexturedQuadPresenter(
@@ -451,6 +453,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
      * dans la même soumission (staging → copie → barrières → draw) : textures dynamiques par frame.
      */
     public void renderAndPresent(byte[] rgba) {
+        long frameBegin = System.nanoTime();
         VkDevice device = context.device();
         VkQueue queue = context.graphicsQueue();
         VkCommandBuffer commandBuffer = context.commandBuffer();
@@ -468,8 +471,10 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
                 staging.write(device, pixels);
             }
             IntBuffer imageIndex = stack.mallocInt(1);
+            long acquireStart = System.nanoTime();
             int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), NO_TIMEOUT,
                     swapchain.imageAvailable(), VK_NULL_HANDLE, imageIndex);
+            acquireNanos = System.nanoTime() - acquireStart;
             if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
                 throw new IllegalStateException("vkAcquireNextImageKHR a échoué (VkResult " + acquire + ")");
             }
@@ -557,6 +562,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
                 throw new IllegalStateException("vkQueuePresentKHR a échoué (VkResult " + presented + ")");
             }
+            frameNanos = System.nanoTime() - frameBegin;
         }
     }
 
@@ -576,6 +582,16 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     /** Durée du dernier {@code vkQueuePresentKHR} : révèle un plafond d'affichage (≈ 16,7 ms). */
     public long presentNanos() {
         return presentNanos;
+    }
+
+    /** Durée du dernier {@code vkAcquireNextImageKHR} : attente de libération d'une image. */
+    public long acquireNanos() {
+        return acquireNanos;
+    }
+
+    /** Durée totale du dernier {@code renderAndPresent} (attente GPU + enregistrement + présent). */
+    public long frameNanos() {
+        return frameNanos;
     }
 
     public String describe() {

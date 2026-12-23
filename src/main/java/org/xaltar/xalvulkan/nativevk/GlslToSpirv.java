@@ -3,8 +3,14 @@ package org.xaltar.xalvulkan.nativevk;
 import org.lwjgl.util.shaderc.Shaderc;
 import org.xaltar.xalvulkan.vk.ShaderCompiler;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 /** Traduction GLSL (OpenGL) → SPIR-V (Vulkan) pour le backend natif. */
 public final class GlslToSpirv {
+    /** Cache mémoire : les shaders d'un même source ne sont compilés qu'une fois (resize, recréations). */
+    private static final Map<String, byte[]> SPIRV_CACHE = new ConcurrentHashMap<>();
+
     private GlslToSpirv() {
     }
 
@@ -36,8 +42,16 @@ public final class GlslToSpirv {
         return vertex ? Shaderc.shaderc_glsl_vertex_shader : Shaderc.shaderc_glsl_fragment_shader;
     }
 
-    /** Compile un shader GLSL d'OpenGL en SPIR-V utilisable par Vulkan. */
+    /** Compile un shader GLSL d'OpenGL en SPIR-V utilisable par Vulkan (cache mémoire par source). */
     public static byte[] compile(String name, boolean vertex, String source) {
-        return ShaderCompiler.compile(name, stage(vertex), normalizeVersion(source));
+        String normalized = normalizeVersion(source);
+        String key = name + '|' + (vertex ? 'v' : 'f') + '|' + normalized;
+        byte[] cached = SPIRV_CACHE.get(key);
+        if (cached != null) {
+            return cached.clone();
+        }
+        byte[] spirv = ShaderCompiler.compile(name, stage(vertex), normalized);
+        SPIRV_CACHE.put(key, spirv.clone());
+        return spirv;
     }
 }

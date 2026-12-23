@@ -57,6 +57,18 @@ class NativeFoundationTest {
     }
 
     @Test
+    void glsl_compilation_is_cached_by_source() {
+        String source = "#version 330 core\nvoid main() { gl_Position = vec4(0.0); }";
+        byte[] first = GlslToSpirv.compile("cache.test.vert", true, source);
+        byte[] second = GlslToSpirv.compile("cache.test.vert", true, source);
+        assertTrue(first.length > 0);
+        assertArrayEquals(first, second);
+        assertFalse(first == second);
+        first[0] = 0;
+        assertNotEquals(first[0], GlslToSpirv.compile("cache.test.vert", true, source)[0]);
+    }
+
+    @Test
     void pipeline_cache_store_round_trips_artifacts(@TempDir Path directory) {
         PipelineCacheStore store = new PipelineCacheStore(directory);
         assertNull(store.get("terrain|triangles"));
