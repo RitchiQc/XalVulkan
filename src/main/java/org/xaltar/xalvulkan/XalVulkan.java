@@ -5,6 +5,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryStack;
 import org.xaltar.xallib.log.XalLog;
+import org.xaltar.xalvulkan.nativevk.NativePipelines;
 import org.xaltar.xalvulkan.probe.ProbeReport;
 import org.xaltar.xalvulkan.probe.VulkanProbe;
 import org.xaltar.xalvulkan.vk.FrameCompositor;
@@ -14,6 +15,7 @@ import org.xaltar.xalvulkan.vk.VkSurface;
 import org.xaltar.xalvulkan.vk.VulkanContext;
 
 import java.nio.IntBuffer;
+import java.nio.file.Path;
 
 import static org.lwjgl.system.MemoryStack.stackPush;
 
@@ -45,6 +47,15 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile boolean upscaleActive;
     private static volatile boolean resizeRequested;
     private static volatile boolean tickHandled;
+    private static final int IRIS_POLL_FRAMES = 60;
+    private static final int IRIS_DEBOUNCE_POLLS = 2;
+    private static volatile ComposeMode composeMode = ComposeMode.OFF;
+    private static volatile boolean composeForced;
+    private static volatile boolean autoToggleArmed;
+    private static volatile int irisPollCountdown;
+    private static volatile boolean irisCandidate;
+    private static volatile int irisCandidatePolls;
+    private static volatile Path irisConfigFile;
 
     @Override
     public void onInitializeClient() {
@@ -58,6 +69,7 @@ public final class XalVulkan implements ClientModInitializer {
         for (String line : result.format().split("\n")) {
             LOG.info(line);
         }
+        configureComposition();
         try {
             context = VulkanContext.create();
             LOG.info("Contexte Vulkan V1 : " + context.describe());
@@ -65,6 +77,41 @@ public final class XalVulkan implements ClientModInitializer {
         } catch (Throwable error) {
             // Un OutOfMemoryError (pile LWJGL saturée) ne doit jamais tuer le jeu.
             LOG.warn("Contexte Vulkan V1 indisponible : " + describe(error));
+        }
+        if (nativeRequested()) {
+            LOG.info("Natif : " + nativeSmokeTest());
+        }
+    }
+
+    /** Lit le mode de composition (-Dxalvulkan.compose=auto|true|false) et l'état Iris. */
+    private static void configureComposition() {
+        String composeFlag = System.getProperty("xalvulkan.compose");
+        if (composeFlag == null) {
+            composeFlag = System.getenv("XALVULKAN_COMPOSE");
+        }
+        composeMode = ComposeMode.parse(composeFlag);
+        composeForced = flag("xalvulkan.compose.force", "XALVULKAN_COMPOSE_FORCE");
+        irisConfigFile = IrisState.file();
+        autoToggleArmed = composeMode == ComposeMode.AUTO;
+        if (composeMode == ComposeMode.AUTO) {
+            LOG.info("Composition en mode auto : activée si un shaderpack Iris est actif ou si XALVULKAN_SCALE < 1");
+        }
+    }
+
+    private static boolean nativeRequested() {
+        return flag("xalvulkan.native", "XALVULKAN_NATIVE");
+    }
+
+    /** Test de fumée du backend natif (Phase 0–1) : pipeline Vulkan compilé puis détruit. */
+    private static String nativeSmokeTest() {
+        VulkanContext current = context;
+        if (current == null) {
+            return "aucun contexte Vulkan, test ignoré";
+        }
+        try {
+            return NativePipelines.smokeTest(current);
+        } catch (Throwable error) {
+            return "pipeline natif indisponible : " + describe(error);
         }
     }
 
@@ -95,10 +142,10 @@ public final class XalVulkan implements ClientModInitializer {
             LOG.info("Swapchain V2 : " + swapchain.describe());
             if (demoSwapchain()) {
                 LOG.info("Swapchain V2 : " + swapchain.clearAndPresent());
-            } else if (composeDemo()) {
+            } else if (composeMode.requestsComposition(renderScale() < 0.99f, irisShadersActive())) {
                 float renderScale = renderScale();
                 boolean upscale = renderScale < 0.99f;
-                if (!upscale && !composeForced()) {
+                if (!composeMode.composes(upscale, irisShadersActive(), composeForced)) {
                     // Composition 1:1 = copie complète par frame sans aucun gain : on laisse
                     // le flip OpenGL natif (aucun coût FPS).
                     LOG.info("Rendu V3.2 : composition 1:1 sans effet ignorée : rendu OpenGL natif (aucun coût FPS)"
@@ -108,6 +155,12 @@ public final class XalVulkan implements ClientModInitializer {
                     frameCompositor = FrameCompositor.create(context, swapchain, renderScale, renderSharpen());
                     LOG.info("Rendu V3.2 : " + frameCompositor.describe());
                     LOG.info("Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)");
+                    if (composeMode == ComposeMode.AUTO) {
+                        LOG.info("Rendu V3.2 (auto) : "
+                                + (irisShadersActive()
+                                ? "shaderpack Iris actif → composition"
+                                : "upscale demandé → composition"));
+                    }
                     if (upscale) {
                         upscaleActive = true;
                         resizeRequested = true;
@@ -121,6 +174,8 @@ public final class XalVulkan implements ClientModInitializer {
                 frameStartNanos = System.nanoTime();
                 LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
                 LOG.info("Rendu V3.1 : boucle de présentation active (flipFrame intercepté)");
+            } else if (composeMode == ComposeMode.AUTO) {
+                LOG.info("Rendu V3.2 (auto) : aucun shaderpack Iris actif → flip OpenGL natif (aucune composition)");
             } else {
                 LOG.info("Swapchain V2 : présentation de démonstration désactivée "
                         + "(-Dxalvulkan.demoSwapchain=true pour la vider, "
@@ -146,18 +201,80 @@ public final class XalVulkan implements ClientModInitializer {
         return flag("xalvulkan.frame", "XALVULKAN_FRAME");
     }
 
-    /**
-     * Composition OpenGL → Vulkan (V3.2) : la frame du jeu passe par la swapchain
-     * Vulkan. Activée explicitement ou automatiquement dès qu'un render scale
-     * (XALVULKAN_SCALE < 1) est demandé, même sans drapeau compose.
-     */
-    private static boolean composeDemo() {
-        return flag("xalvulkan.compose", "XALVULKAN_COMPOSE") || renderScale() < 0.99f;
+    /** État courant des shaders Iris (config/iris.properties), relu à chaque sondage. */
+    private static boolean irisShadersActive() {
+        Path file = irisConfigFile;
+        return file != null && IrisState.installed() && IrisState.shadersActive(file);
     }
 
-    /** Force la composition 1:1 malgré l\'absence d\'effet (`-Dxalvulkan.compose.force=true`). */
-    private static boolean composeForced() {
-        return flag("xalvulkan.compose.force", "XALVULKAN_COMPOSE_FORCE");
+    /**
+     * Bascule à chaud (mode auto) : active ou coupe la composition selon l'état des
+     * shaderpacks Iris, avec un débounce de deux sondages pour ne pas réagir au milieu
+     * d'un rechargement de pipeline d'Iris.
+     */
+    private static void maybeToggleComposition() {
+        if (!autoToggleArmed || context == null || swapchain == null) {
+            return;
+        }
+        if (--irisPollCountdown > 0) {
+            return;
+        }
+        irisPollCountdown = IRIS_POLL_FRAMES;
+        boolean active = irisShadersActive();
+        if (active == irisCandidate) {
+            irisCandidatePolls++;
+        } else {
+            irisCandidate = active;
+            irisCandidatePolls = 1;
+        }
+        if (irisCandidatePolls < IRIS_DEBOUNCE_POLLS) {
+            return;
+        }
+        boolean desired = irisCandidate || renderScale() < 0.99f;
+        if (desired == (frameCompositor != null)) {
+            return;
+        }
+        if (desired) {
+            enableCompositionHot();
+        } else {
+            disableCompositionHot();
+        }
+    }
+
+    private static void enableCompositionHot() {
+        try {
+            float scale = renderScale();
+            FrameCompositor created = FrameCompositor.create(context, swapchain, scale, renderSharpen());
+            frameCompositor = created;
+            activeMode = MODE_COMPOSE;
+            if (scale < 0.99f) {
+                upscaleActive = true;
+                resizeRequested = true;
+            }
+            LOG.info("Rendu V3.2 (auto) : shaderpack Iris actif → composition activée à chaud");
+            LOG.info("Rendu V3.2 : " + created.describe());
+        } catch (Throwable error) {
+            frameCompositor = null;
+            LOG.warn("Rendu V3.2 (auto) : activation de la composition impossible : " + describe(error));
+        }
+    }
+
+    private static void disableCompositionHot() {
+        FrameCompositor current = frameCompositor;
+        frameCompositor = null;
+        activeMode = "";
+        if (upscaleActive) {
+            upscaleActive = false;
+            resizeRequested = true;
+        }
+        if (current != null) {
+            try {
+                current.close();
+            } catch (Throwable error) {
+                LOG.warn("Rendu V3.2 (auto) : libération du compositeur : " + describe(error));
+            }
+        }
+        LOG.info("Rendu V3.2 (auto) : plus aucun shaderpack Iris → composition coupée, flip OpenGL natif");
     }
 
     /** Render scale effectif du framebuffer GL du jeu (1.0 si l\'upscale Vulkan est inactif). */
@@ -223,6 +340,7 @@ public final class XalVulkan implements ClientModInitializer {
      */
     public static boolean presentFrame() {
         maybeResize();
+        maybeToggleComposition();
         FrameCompositor compositor = frameCompositor;
         if (compositor != null) {
             try {

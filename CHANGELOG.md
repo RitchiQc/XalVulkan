@@ -1,4 +1,12 @@
 # Changelog
+## 0.15.0
+
+- **Composition automatique (`-Dxalvulkan.compose=auto` / `XALVULKAN_COMPOSE=auto`)** : la composition GL → Vulkan n'est activée que lorsqu'elle sert — un shaderpack Iris est actif (`enableShaders=true` et `shaderpack` défini dans `config/iris.properties`, cf. `IrisState`) ou un render scale `XALVULKAN_SCALE < 1` est demandé. Sans shaderpack, XalVulkan laisse le flip OpenGL natif : aucun coût de copie (0,42–0,52 ms/frame mesurés sur le journal d'un joueur pour une image identique). Les modes explicites `true` et `compose.force` restent inchangés.
+- **Bascule à chaud** : en mode `auto`, XalVulkan sonde `config/iris.properties` toutes les 60 frames (débounce de 2 sondages pour ne pas réagir au milieu d'un rechargement de pipeline d'Iris) et active ou coupe la composition dans la même session, sans relancer le jeu. Si `XALVULKAN_SCALE < 1`, la composition reste active (upscale).
+- **Socle du backend Vulkan natif (`nativevk`, Phases 0–1)** : `PipelineKey` (clé immuable d'état fixe pour le cache de pipelines), `GlslToSpirv` (réécriture `#version 450` + compilation shaderc), `PipelineCacheStore` (cache disque SHA-256 des artéfacts), `TransientArena` (allocateur linéaire aligné pour UBO/staging), `GlCoverage` (journal de couverture GL pour prioriser la traduction), `NativePipelines` (création d'un pipeline graphique depuis une `PipelineKey` et test de fumée derrière `-Dxalvulkan.native=true`).
+- Tests : `IrisStateTest`, `ComposeModeTest`, `NativeFoundationTest`.
+- Journaux : `Rendu V3.2 (auto) : shaderpack Iris actif → composition` / `aucun shaderpack Iris actif → flip OpenGL natif (aucune composition)` / `composition activée à chaud` / `composition coupée`.
+
 ## 0.14.0
 
 - **Deux frames en vol** : le compositeur possède 2 slots complets (command buffer dédié sur la command pool du contexte, fence, sémaphore d'acquisition, staging, image intermédiaire + descripteur, passe EASU et sémaphores « rendu fini » par image de swapchain). Le CPU prépare la frame N (lecture PBO + soumission) pendant que le GPU compose la N-1 ; on n'attend plus que la fence du slot réutilisé (2 frames plus tard) au lieu de la frame précédente. Aucun changement visuel : même résolution (render scale 1.0), même image à l'écran.

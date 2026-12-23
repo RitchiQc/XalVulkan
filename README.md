@@ -29,6 +29,8 @@ Minecraft 26.2 a introduit un moteur Vulkan natif (encore expérimental en 26.2�
   - Synchronisation : barrière mémoire `COLOR_ATTACHMENT_OUTPUT → COMPUTE_SHADER`, transition `UNDEFINED → GENERAL`, `vkCmdDispatch`, transition `GENERAL → SHADER_READ_ONLY_OPTIMAL`, puis passe graphique finale **RCAS** (`RCAS_FRAGMENT_SHADER`, 5 taps, non linéaire) vers la swapchain.
   - Pool de descripteurs : 4 sets (`COMBINED_IMAGE_SAMPLER` ×4, `STORAGE_IMAGE` ×1).
 - **V4.3 — redimensionnement de fenêtre** : à chaque frame, la taille du framebuffer GLFW est comparée à celle de la swapchain ; en cas de changement, le device attend l'inactivité (`VulkanContext.waitIdle()`), le compositeur et la swapchain sont fermés puis recréés à la nouvelle taille (et le renderer actif reconstruit : compositeur ou triangle). Un test automatique (`-Dxalvulkan.resizeTest=true` / `XALVULKAN_RESIZETEST=true`) redimensionne la fenêtre à 1024×600 à la frame 300.
+- **V5.0 — composition automatique et bascule à chaud (0.15.0)** : `-Dxalvulkan.compose=auto` n'active la composition que si un shaderpack Iris est réellement actif (`config/iris.properties` : `enableShaders=true` + `shaderpack` défini, cf. `IrisState`) ou si `XALVULKAN_SCALE < 1`. Le fichier est sondé toutes les 60 frames (débounce de 2 sondages) : activer un shaderpack dans Iris active la composition à chaud, le désactiver rend le flip OpenGL natif — sans relancer le jeu. Sans shaderpack, plus aucune copie GL → Vulkan (gain mesuré : 0,42–0,52 ms/frame).
+- **Socle du backend Vulkan natif (`nativevk`, Phases 0–1, 0.15.0)** : `PipelineKey` (clé d'état fixe du cache PSO), `GlslToSpirv` (réécriture `#version 450` + shaderc), `PipelineCacheStore` (cache disque SHA-256), `TransientArena` (allocateur linéaire aligné), `GlCoverage` (journal de couverture GL), `NativePipelines` (pipeline graphique depuis une `PipelineKey`, test de fumée `-Dxalvulkan.native=true`).
 - **`ExtensionCatalog`** : extensions suivies (`VK_KHR_surface`, `VK_KHR_swapchain`, `VK_AMD_anti_lag`, `VK_NV_low_latency2`, `VK_EXT_hdr_metadata`, `VK_EXT_debug_utils`…), classées par rôle et par portée (instance/device).
 - **`ProbeReport`** : résultat de la sonde, formatable (`chargeur Vulkan 1.4.359`, par adaptateur `[x] / [ ]` pour chaque extension suivie).
 - Journal : `[XalVulkan] ...` via XalLib → SLF4J.
@@ -135,6 +137,7 @@ Notes :
 | **V4.3** | Redimensionnement de fenêtre : recréation swapchain + compositeur (fait) |
 | **V4.4** | Passe compute EASU (Lanczos2 anisotrope) + RCAS graphique (fait) |
 | V4.5 | Portage du vrai EASU/RCAS de FidelityFX (MIT) puis FSR 3.1 / FSR 4.1.2 |
+| **V5.0** | Composition automatique (`compose=auto`), bascule à chaud selon les shaderpacks Iris, socle `nativevk` (Phase 0) et premier pipeline natif (Phase 1, fait) |
 | V5 | Couche GL → VK complète (remplacement progressif du rendu OpenGL) et réduction effective du rendu du jeu |
 | Ensuite | Compatibilité Sodium 0.8/0.9, shim OpenGL, latence (Anti-Lag 2 / Reflex), upscaling FSR |
 

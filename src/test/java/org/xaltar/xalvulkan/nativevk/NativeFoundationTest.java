@@ -1,0 +1,91 @@
+package org.xaltar.xalvulkan.nativevk;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class NativeFoundationTest {
+    @Test
+    void pipeline_keys_are_value_objects_with_a_stable_cache_id() {
+        PipelineKey base = PipelineKey.standard("terrain", 44, 0);
+        PipelineKey same = PipelineKey.standard("terrain", 44, 0);
+        assertEquals(base, same);
+        assertEquals(base.hashCode(), same.hashCode());
+        assertEquals(base.cacheKey(), same.cacheKey());
+
+        PipelineKey blended = base.withBlend(PipelineKey.Blend.ALPHA).withDepth(true, true);
+        assertNotEquals(base, blended);
+        assertNotEquals(base.cacheKey(), blended.cacheKey());
+        assertEquals(PipelineKey.Blend.ALPHA, blended.blend());
+        assertTrue(blended.depthTest());
+        assertEquals(base, blended.withBlend(PipelineKey.Blend.NONE).withDepth(false, false));
+    }
+
+    @Test
+    void glsl_version_is_rewritten_for_vulkan() {
+        assertEquals("#version 450 core\nvoid main() {}",
+                GlslToSpirv.normalizeVersion("#version 330 core\nvoid main() {}"));
+        assertEquals("#version 450\nvoid main() {}",
+                GlslToSpirv.normalizeVersion("#version 330\nvoid main() {}"));
+        assertEquals("#version 450\nvoid main() {}",
+                GlslToSpirv.normalizeVersion("void main() {}"));
+        assertTrue(GlslToSpirv.normalizeVersion(null).startsWith("#version 450"));
+    }
+
+    @Test
+    void glsl_stage_selection() {
+        assertNotEquals(GlslToSpirv.stage(true), GlslToSpirv.stage(false));
+    }
+
+    @Test
+    void pipeline_cache_store_round_trips_artifacts(@TempDir Path directory) {
+        PipelineCacheStore store = new PipelineCacheStore(directory);
+        assertNull(store.get("terrain|triangles"));
+        byte[] spirv = {0x03, 0x02, 0x23, 0x07, 0x00, 0x00, 0x01, 0x00};
+        assertTrue(store.put("terrain|triangles", spirv));
+        assertArrayEquals(spirv, store.get("terrain|triangles"));
+        assertNull(store.get("autre|cle"));
+        assertFalse(store.put("vide", null));
+        assertNotEquals(PipelineCacheStore.hash("a"), PipelineCacheStore.hash("b"));
+        assertEquals(PipelineCacheStore.hash("a"), PipelineCacheStore.hash("a"));
+    }
+
+    @Test
+    void transient_arena_aligns_and_reports_overflow() {
+        TransientArena arena = new TransientArena(1024);
+        assertEquals(0, arena.allocate(16, 16));
+        assertEquals(16, arena.allocate(4, 16));
+        assertEquals(64, arena.allocate(256, 64));
+        assertEquals(1024 - 320, arena.remaining());
+        assertEquals(-1, arena.allocate(4096, 16));
+        arena.reset();
+        assertEquals(0, arena.allocate(1024, 1));
+        assertEquals(-1, arena.allocate(1, 1));
+    }
+
+    @Test
+    void coverage_journal_sorts_by_frequency() {
+        GlCoverage coverage = new GlCoverage();
+        coverage.record("glBindTexture");
+        coverage.record("glBindTexture");
+        coverage.record("glDrawElements");
+        assertEquals(2, coverage.count("glBindTexture"));
+        assertTrue(coverage.seen("glDrawElements"));
+        assertFalse(coverage.seen("glClear"));
+        assertEquals(List.of("glBindTexture=2", "glDrawElements=1"), coverage.snapshot());
+        coverage.clear();
+        assertTrue(coverage.snapshot().isEmpty());
+        coverage.record(null);
+        coverage.record("");
+        assertTrue(coverage.snapshot().isEmpty());
+    }
+}
