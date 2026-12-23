@@ -1,4 +1,10 @@
 # Changelog
+## 0.15.8
+
+- **Boucle de présentation native débridée (défilement visible)** : `renderAndPresent` faisait `vkWaitForFences` **puis** `vkQueuePresentKHR` **puis** `vkQueueWaitIdle` → chaque frame attendait la fin de la présentation (~1 frame par rafraîchissement, d'où l'absence de log des 600 frames en 7 s de test et un damier perçu figé). Désormais : attente du fence de la **soumission précédente** en début de frame (le fence de swapchain est réutilisé comme fence de soumission), écriture du staging, acquisition, `vkQueueSubmit` + `vkQueuePresentKHR` **sans `vkQueueWaitIdle`**.
+- **Sémaphores « rendu fini » par image de swapchain** (`createPresentSemaphores`, `presentDone[index]`) au lieu d'un sémaphore unique partagé : la présentation de l'image N attend son propre sémaphore sans sérialiser les frames suivantes. Créés dans `create`, détruits dans `close` et dans le chemin d'erreur.
+- **Logs de cadence** : `Natif (nativevk) : première frame présentée (phase X/16)` à la première frame, puis une ligne **toutes les 300 frames** avec les FPS et la phase : `Natif (nativevk) : N frames présentées, F FPS (texture 64x64 ré-uploadée par frame, phase X/16)`. `describe()` mentionne les sémaphores de présentation.
+
 ## 0.15.7
 
 - **Défilement du damier visible (correctif)** : la phase était indexée sur le compteur de frames (`count % 16`) ; à ~1000 FPS présentés en mode `immediate`, un cycle de 16 phases durait ~16 ms, donc chaque image affichée à 60 Hz échantillonnait une phase quasi aléatoire → damier perçu **figé**. L'animation est désormais **cadencée sur le temps** : `patternPhase(nanos)` = `(nanos × 32 px/s) / 1 s mod 16` (`PATTERN_PIXELS_PER_SECOND = 32`), soit 1 px toutes les 31,25 ms, indépendamment du FPS. `patternForPhase(int)` sert le cache de 16 phases (zéro allocation par frame).

@@ -19,6 +19,7 @@ import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkRect2D;
 import org.lwjgl.vulkan.VkRenderPassBeginInfo;
 import org.lwjgl.vulkan.VkRenderPassCreateInfo;
+import org.lwjgl.vulkan.VkSemaphoreCreateInfo;
 import org.lwjgl.vulkan.VkSubmitInfo;
 import org.lwjgl.vulkan.VkSubpassDescription;
 import org.lwjgl.vulkan.VkViewport;
@@ -100,6 +101,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     private final NativeResources.Image texture;
     private final NativeResources.Buffer staging;
     private final long sampler;
+    private final long[] presentDone;
     private boolean closed;
 
     private NativeTexturedQuadPresenter(
@@ -116,7 +118,8 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             NativeResources.Buffer vertexBuffer,
             NativeResources.Image texture,
             NativeResources.Buffer staging,
-            long sampler) {
+            long sampler,
+            long[] presentDone) {
         this.context = context;
         this.swapchain = swapchain;
         this.renderPass = renderPass;
@@ -131,6 +134,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         this.texture = texture;
         this.staging = staging;
         this.sampler = sampler;
+        this.presentDone = presentDone;
     }
 
     public static NativeTexturedQuadPresenter create(VulkanContext context, Swapchain swapchain) {
@@ -147,6 +151,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         NativeResources.Image texture = null;
         NativeResources.Buffer staging = null;
         long sampler = VK_NULL_HANDLE;
+        long[] presentDone = new long[0];
         try (MemoryStack stack = stackPush()) {
             renderPass = createRenderPass(device, swapchain.format(), stack);
             for (int index = 0; index < imageViews.length; index++) {
@@ -156,6 +161,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             }
             texture = NativeResources.createImage(context, TEXTURE_SIZE, TEXTURE_SIZE,
                     VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            presentDone = createPresentSemaphores(device, imageViews.length, stack);
             staging = NativeResources.createBuffer(context, TEXTURE_SIZE * TEXTURE_SIZE * 4L,
                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -189,8 +195,13 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             pipeline = NativePipelines.create(context, renderPass, pipelineLayout, key, layout, vertex, fragment);
             return new NativeTexturedQuadPresenter(context, swapchain, renderPass, imageViews, framebuffers,
                     setLayout, descriptorPool, descriptorSet, pipelineLayout, pipeline,
-                    vertexBuffer, texture, staging, sampler);
+                    vertexBuffer, texture, staging, sampler, presentDone);
         } catch (Throwable error) {
+            for (long semaphore : presentDone) {
+                if (semaphore != VK_NULL_HANDLE) {
+                    vkDestroySemaphore(device, semaphore, null);
+                }
+            }
             if (pipeline != VK_NULL_HANDLE) {
                 vkDestroyPipeline(device, pipeline, null);
             }
@@ -443,14 +454,18 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         VkQueue queue = context.graphicsQueue();
         VkCommandBuffer commandBuffer = context.commandBuffer();
         byte[] pixels = rgba;
-        if (pixels != null) {
-            int expected = TEXTURE_SIZE * TEXTURE_SIZE * 4;
-            if (pixels.length != expected) {
-                throw new IllegalArgumentException("texture attendue : " + expected + " octets");
-            }
-            staging.write(device, pixels);
+        if (pixels != null && pixels.length != TEXTURE_SIZE * TEXTURE_SIZE * 4) {
+            throw new IllegalArgumentException("texture attendue : "
+                    + (TEXTURE_SIZE * TEXTURE_SIZE * 4) + " octets");
         }
         try (MemoryStack stack = stackPush()) {
+            // Attente de la soumission précédente (pas de la présentation) : libère le command
+            // buffer, le staging et les sémaphores avant de réécrire la texture.
+            check(vkWaitForFences(device, swapchain.fence(), true, NO_TIMEOUT), "vkWaitForFences");
+            check(vkResetFences(device, swapchain.fence()), "vkResetFences");
+            if (pixels != null) {
+                staging.write(device, pixels);
+            }
             IntBuffer imageIndex = stack.mallocInt(1);
             int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), NO_TIMEOUT,
                     swapchain.imageAvailable(), VK_NULL_HANDLE, imageIndex);
@@ -517,7 +532,9 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             LongBuffer waitSemaphore = stack.longs(swapchain.imageAvailable());
             IntBuffer waitStages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
             PointerBuffer commandBuffers = stack.pointers(commandBuffer);
-            LongBuffer signalSemaphore = stack.longs(swapchain.renderFinished());
+            // Un sémaphore « rendu fini » par image de swapchain : la présentation de l'image N
+            // attend son propre sémaphore sans bloquer les frames suivantes.
+            LongBuffer signalSemaphore = stack.longs(presentDone[index]);
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                     .waitSemaphoreCount(1)
@@ -526,8 +543,6 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
                     .pCommandBuffers(commandBuffers)
                     .pSignalSemaphores(signalSemaphore);
             check(vkQueueSubmit(queue, submit, swapchain.fence()), "vkQueueSubmit");
-            check(vkWaitForFences(device, swapchain.fence(), true, NO_TIMEOUT), "vkWaitForFences");
-            check(vkResetFences(device, swapchain.fence()), "vkResetFences");
 
             VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR)
@@ -539,15 +554,28 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
                 throw new IllegalStateException("vkQueuePresentKHR a échoué (VkResult " + presented + ")");
             }
-            check(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
         }
+    }
+
+    /** Sémaphores « rendu fini » : un par image de swapchain (réutilisés sans attente de file). */
+    private static long[] createPresentSemaphores(VkDevice device, int count, MemoryStack stack) {
+        VkSemaphoreCreateInfo info = VkSemaphoreCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+        long[] semaphores = new long[count];
+        LongBuffer out = stack.mallocLong(1);
+        for (int index = 0; index < count; index++) {
+            check(vkCreateSemaphore(device, info, null, out), "vkCreateSemaphore (présentation)");
+            semaphores[index] = out.get(0);
+        }
+        return semaphores;
     }
 
     public String describe() {
         return "quad texturé " + TEXTURE_SIZE + "x" + TEXTURE_SIZE
                 + " (image + sampler + 1 set COMBINED_IMAGE_SAMPLER), 1 pipeline, "
                 + framebuffers.length + " framebuffers " + swapchain.width() + "x" + swapchain.height()
-                + ", format " + swapchain.format();
+                + ", format " + swapchain.format() + ", " + presentDone.length
+                + " sémaphores de présentation (1 par image, sans attente de file)";
     }
 
     @Override
@@ -563,6 +591,9 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         vkDestroyDescriptorPool(device, descriptorPool, null);
         vkDestroyDescriptorSetLayout(device, setLayout, null);
         vkDestroySampler(device, sampler, null);
+        for (long semaphore : presentDone) {
+            vkDestroySemaphore(device, semaphore, null);
+        }
         staging.close(device);
         texture.close(device);
         vertexBuffer.close(device);

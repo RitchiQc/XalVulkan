@@ -470,12 +470,21 @@ public final class XalVulkan implements ClientModInitializer {
             if (presenter != null) {
                 try {
                     long count = ++frameCount;
-                    int phase = NativeTexturedQuadPresenter.patternPhase(System.nanoTime() - frameStartNanos);
+                    long now = System.nanoTime();
+                    int phase = NativeTexturedQuadPresenter.patternPhase(now - frameStartNanos);
                     presenter.renderAndPresent(NativeTexturedQuadPresenter.patternForPhase(phase));
-                    if (count % 600 == 0) {
-                        LOG.info("Natif (nativevk) : " + count
-                                + " frames présentées (texture 64x64 ré-uploadée par frame, phase "
-                                + phase + "/" + NativeTexturedQuadPresenter.PATTERN_PHASES + ")");
+                    if (count == 1L) {
+                        LOG.info("Natif (nativevk) : première frame présentée (phase " + phase + "/"
+                                + NativeTexturedQuadPresenter.PATTERN_PHASES + ")");
+                    }
+                    if (count % 300 == 1) {
+                        fpsWindowStart = now;
+                    } else if (count % 300 == 0) {
+                        double seconds = (now - fpsWindowStart) / 1_000_000_000.0;
+                        long fps = seconds > 0 ? Math.round(300 / seconds) : 0;
+                        LOG.info("Natif (nativevk) : " + count + " frames présentées, " + fps
+                                + " FPS (texture 64x64 ré-uploadée par frame, phase " + phase + "/"
+                                + NativeTexturedQuadPresenter.PATTERN_PHASES + ")");
                     }
                     return true;
                 } catch (Throwable error) {
