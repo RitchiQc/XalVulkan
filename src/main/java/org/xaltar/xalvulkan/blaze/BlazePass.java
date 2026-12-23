@@ -25,6 +25,7 @@ import static org.lwjgl.vulkan.VK10.*;
  */
 final class BlazePass implements RenderPass {
     private static final boolean NO_DRAW = System.getenv("XALVULKAN_BLAZE_NODRAW") != null;
+    private static final boolean NO_SPRITE_BLIT = System.getenv("XALVULKAN_BLAZE_NOSPRITEBLIT") != null;
     private static final boolean QUAD_TRACE = System.getenv("XALVULKAN_BLAZE_QUADTRACE") != null;
     private static final boolean NO_SCISSOR = System.getenv("XALVULKAN_BLAZE_NOSCISSOR") != null;
     private static final boolean POS_VIEW = System.getenv("XALVULKAN_BLAZE_POSVIEW") != null;
@@ -470,6 +471,10 @@ final class BlazePass implements RenderPass {
         if (!usable()) {
             return;
         }
+        if (NO_SPRITE_BLIT && String.valueOf(pipeline == null ? "" : pipeline.source().getLocation())
+                .contains("animate_sprite")) {
+            return;
+        }
         if (!flush() || NO_DRAW) {
             return;
         }
@@ -526,7 +531,7 @@ final class BlazePass implements RenderPass {
         try {
             vkCmdEndRenderPass(cmd);
             enc.endRenderPass();
-            enc.passDone();
+            enc.submitAndWait();
         } finally {
             enc.unlockFrame();
         }

@@ -175,7 +175,6 @@ final class BlazePresenter implements AutoCloseable {
             vkCmdEndRenderPass(cmd);
         }
         BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze present)");
-        enc.endFrame();
         try (MemoryStack stack = stackPush()) {
             LongBuffer wait = stack.longs(swapchain.imageAvailable());
             IntBuffer stages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
@@ -190,6 +189,7 @@ final class BlazePresenter implements AutoCloseable {
             BlazeResources.check(vkWaitForFences(vk, swapchain.fence(), true, ~0L),
                     "vkWaitForFences (blaze present)");
             BlazeResources.check(vkResetFences(vk, swapchain.fence()), "vkResetFences (blaze)");
+            enc.endFrame();
             VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR).pWaitSemaphores(signal).swapchainCount(1)
                     .pSwapchains(stack.longs(swapchain.handle())).pImageIndices(stack.ints(index));
@@ -216,6 +216,9 @@ final class BlazePresenter implements AutoCloseable {
             int width = w.get(0);
             int height = h.get(0);
             if (width > 0 && height > 0 && (width != current.width() || height != current.height())) {
+                BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (resize)");
+                destroySwapchainCaches();
+                cachedSwapchain = 0L;
                 XalVulkan.rebuildSwapchain(width, height);
                 current = XalVulkan.vulkanSwapchain();
             }
@@ -225,20 +228,25 @@ final class BlazePresenter implements AutoCloseable {
         }
         if (cachedSwapchain != current.handle()) {
             cachedSwapchain = current.handle();
-            for (long semaphore : renderFinishedByImage.values()) {
-                vkDestroySemaphore(vk, semaphore, null);
-            }
-            renderFinishedByImage.clear();
-            for (long framebuffer : framebuffers.values()) {
-                vkDestroyFramebuffer(vk, framebuffer, null);
-            }
-            framebuffers.clear();
-            for (long imageView : imageViews.values()) {
-                vkDestroyImageView(vk, imageView, null);
-            }
-            imageViews.clear();
+            destroySwapchainCaches();
         }
         return current;
+    }
+
+    /** Detruit nos vues/framebuffers/semaphores lies a la swapchain (avant de reconstruire la swapchain). */
+    private void destroySwapchainCaches() {
+        for (long semaphore : renderFinishedByImage.values()) {
+            vkDestroySemaphore(vk, semaphore, null);
+        }
+        renderFinishedByImage.clear();
+        for (long framebuffer : framebuffers.values()) {
+            vkDestroyFramebuffer(vk, framebuffer, null);
+        }
+        framebuffers.clear();
+        for (long imageView : imageViews.values()) {
+            vkDestroyImageView(vk, imageView, null);
+        }
+        imageViews.clear();
     }
     private void ensurePipeline(int format) {
         if (pipeline != 0L && pipelineFormat == format) {

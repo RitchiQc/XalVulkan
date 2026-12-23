@@ -97,10 +97,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             cmd = new VkCommandBuffer(out.get(0), vk);
             commandHandle = out.get(0);
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(2, stack);
-            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(2048);
-            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(6144);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(8192);
+            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(16384);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(1024).pPoolSizes(sizes);
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(4096).pPoolSizes(sizes);
             LongBuffer pool = stack.mallocLong(1);
             BlazeResources.check(vkCreateDescriptorPool(vk, poolInfo, null, pool), "vkCreateDescriptorPool (blaze)");
             descriptorPool = pool.get(0);
@@ -554,19 +554,18 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
-    /** Destruction serialisee avec le thread GPU : differee si une frame est en cours, sinon immediate sous verrou. */
+    /** Destruction toujours differee : executee uniquement dans cleanup() apres un vkQueueWaitIdle/attente de fence (des commandes enregistrees peuvent encore referencer la ressource). */
     void destroyOrDefer(Runnable action) {
-        lockFrame();
-        try {
-            if (frameOpen) {
-                synchronized (pendingDestroy) {
-                    pendingDestroy.add(action);
-                }
-            } else {
-                action.run();
+        synchronized (pendingDestroy) {
+            pendingDestroy.add(action);
+        }
+        if (!frameOpen) {
+            lockFrame();
+            try {
+                cleanup();
+            } finally {
+                unlockFrame();
             }
-        } finally {
-            unlockFrame();
         }
     }
     private static void clearColor(VkClearColorValue value, int argb) {
