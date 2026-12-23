@@ -20,6 +20,8 @@ import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
 import org.lwjgl.vulkan.VkRenderPassCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkSubpassDescription;
+import org.lwjgl.vulkan.VkVertexInputAttributeDescription;
+import org.lwjgl.vulkan.VkVertexInputBindingDescription;
 import org.xaltar.xalvulkan.vk.VulkanContext;
 
 import java.nio.ByteBuffer;
@@ -61,6 +63,19 @@ public final class NativePipelines {
             PipelineKey key,
             byte[] vertexSpirv,
             byte[] fragmentSpirv) {
+        return create(context, renderPass, pipelineLayout, key, VertexLayout.empty(),
+                vertexSpirv, fragmentSpirv);
+    }
+
+    /** Variante avec un flux de sommets (binding 0) décrit par {@link VertexLayout}. */
+    public static long create(
+            VulkanContext context,
+            long renderPass,
+            long pipelineLayout,
+            PipelineKey key,
+            VertexLayout layout,
+            byte[] vertexSpirv,
+            byte[] fragmentSpirv) {
         VkDevice device = context.device();
         try (MemoryStack stack = stackPush()) {
             long vertexModule = createShaderModule(device, vertexSpirv, stack);
@@ -79,6 +94,27 @@ public final class NativePipelines {
                         .pName(stack.UTF8("main"));
                 VkPipelineVertexInputStateCreateInfo vertexInput = VkPipelineVertexInputStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+                if (!layout.isEmpty()) {
+                    VkVertexInputBindingDescription.Buffer bindings =
+                            VkVertexInputBindingDescription.calloc(1, stack);
+                    bindings.get(0)
+                            .binding(0)
+                            .stride(layout.stride())
+                            .inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
+                    VkVertexInputAttributeDescription.Buffer attributes =
+                            VkVertexInputAttributeDescription.calloc(layout.attributes().size(), stack);
+                    for (int index = 0; index < layout.attributes().size(); index++) {
+                        VertexLayout.Attribute attribute = layout.attributes().get(index);
+                        attributes.get(index)
+                                .location(attribute.location())
+                                .binding(0)
+                                .format(attributeFormat(attribute.format()))
+                                .offset(attribute.offset());
+                    }
+                    vertexInput
+                            .pVertexBindingDescriptions(bindings)
+                            .pVertexAttributeDescriptions(attributes);
+                }
                 VkPipelineInputAssemblyStateCreateInfo inputAssembly = VkPipelineInputAssemblyStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO)
                         .topology(topology(key.topology()))
@@ -221,6 +257,15 @@ public final class NativePipelines {
         } finally {
             MemoryUtil.memFree(code);
         }
+    }
+
+    private static int attributeFormat(VertexLayout.Format format) {
+        return switch (format) {
+            case FLOAT2 -> VK_FORMAT_R32G32_SFLOAT;
+            case FLOAT3 -> VK_FORMAT_R32G32B32_SFLOAT;
+            case FLOAT4 -> VK_FORMAT_R32G32B32A32_SFLOAT;
+            case UBYTE4_NORMALIZED -> VK_FORMAT_R8G8B8A8_UNORM;
+        };
     }
 
     private static int topology(PipelineKey.Topology topology) {

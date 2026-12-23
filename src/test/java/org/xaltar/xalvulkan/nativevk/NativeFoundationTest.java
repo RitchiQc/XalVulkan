@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NativeFoundationTest {
@@ -70,6 +71,23 @@ class NativeFoundationTest {
         arena.reset();
         assertEquals(0, arena.allocate(1024, 1));
         assertEquals(-1, arena.allocate(1, 1));
+    }
+
+    @Test
+    void vertex_layouts_validate_stride_and_offsets() {
+        VertexLayout block = new VertexLayout(24, List.of(
+                new VertexLayout.Attribute(0, VertexLayout.Format.FLOAT3, 0),
+                new VertexLayout.Attribute(1, VertexLayout.Format.UBYTE4_NORMALIZED, 12),
+                new VertexLayout.Attribute(2, VertexLayout.Format.FLOAT2, 16)));
+        assertFalse(block.isEmpty());
+        assertEquals(4, VertexLayout.Format.UBYTE4_NORMALIZED.bytes());
+        assertTrue(VertexLayout.empty().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> new VertexLayout(8, List.of(
+                new VertexLayout.Attribute(0, VertexLayout.Format.FLOAT4, 0))));
+        assertThrows(IllegalArgumentException.class, () -> new VertexLayout(0, List.of(
+                new VertexLayout.Attribute(0, VertexLayout.Format.FLOAT2, 0))));
+        assertThrows(IllegalArgumentException.class, () -> new VertexLayout(16, List.of(
+                new VertexLayout.Attribute(-1, VertexLayout.Format.FLOAT2, 0))));
     }
 
     @Test

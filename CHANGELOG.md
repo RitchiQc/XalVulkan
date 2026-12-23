@@ -1,4 +1,8 @@
 # Changelog
+## 0.15.1
+
+- **Flux de sommets natif (`VertexLayout`)** : description pure (stride, attributs `FLOAT2`/`FLOAT3`/`FLOAT4`/`UBYTE4_NORMALIZED`, décalages) validée à la construction ; `NativePipelines.create` accepte désormais un `VertexLayout` et renseigne `pVkVertexInputBindingDescriptions`/`pVertexAttributeDescriptions` (binding 0). Test `vertex_layouts_validate_stride_and_offsets`.
+
 ## 0.15.0
 
 - **Composition automatique (`-Dxalvulkan.compose=auto` / `XALVULKAN_COMPOSE=auto`)** : la composition GL → Vulkan n'est activée que lorsqu'elle sert — un shaderpack Iris est actif (`enableShaders=true` et `shaderpack` défini dans `config/iris.properties`, cf. `IrisState`) ou un render scale `XALVULKAN_SCALE < 1` est demandé. Sans shaderpack, XalVulkan laisse le flip OpenGL natif : aucun coût de copie (0,42–0,52 ms/frame mesurés sur le journal d'un joueur pour une image identique). Les modes explicites `true` et `compose.force` restent inchangés.
