@@ -1,4 +1,11 @@
 # Changelog
+## 0.19.10 (Phase 2.1 - rendu du menu stabilise : synchro GpuFence)
+
+- **Cause racine du rendu chaotique d'un lancement a l'autre** (logo remplace par un "JAVA EDITION" geant, puis menu presque vide) : `BlazeFence.awaitCompletion` repondait `true` apres `vkDeviceWaitIdle` **sans soumettre les commandes encore enregistrees dans le command buffer ouvert**. Le jeu (ring `DynamicUniforms`, pools de buffers) en concluait que le GPU avait fini et reecrivait les buffers que nos draws non soumis referencaient -> vertices/index/UV d'un autre draw ("JAVA EDITION" a la place du logo) ou buffers zeroes.
+  - `BlazeFence.awaitCompletion` appelle desormais `VkBlazeEncoder.submitIfIdle()` : si aucune render pass n'est ouverte, le travail enregistre est soumis et attendu avant de repondre.
+- **Outils de diagnostic** : trace `XALVULKAN_BLAZE_QUADTRACE` (quads `gui_textured` : positions, UV, couleur, matrices Projection/ModelView dans `%TEMP%/xal-quads.txt`) ; dumps textures en `%TEMP%/xal-quads.txt` (utiliser `XALVULKAN_BLAZE_NODESTROY=1` pour dumper des textures deja fermees).
+- **Verifie** : le menu principal s'affiche de facon stable (logo MINECRAFT, boutons et textes) ; projecteur GUI verifie : `ProjMat` ortho(0..427, 240..0) + `ModelViewMat` z=-11000 -> `z_ndc = 1.0` (convention Vulkan), UV des sprites conformes (ex. logo : uv 0..0.6875 sur `title/minecraft.png` 1024x256).
+
 ## 0.19.9 (Phase 2.1 - textes et textures GUI operationnels)
 
 - **Cause racine des textes/boutons sans texture : mipmapping du sampler** : en GL (Blaze3D), `FilterMode.NEAREST`/`LINEAR` = `GL_NEAREST`/`GL_LINEAR` = **mip 0 uniquement**. En Vulkan, `minFilter=NEAREST` + `mipmapMode=LINEAR` + `maxLod=VK_LOD_CLAMP_NONE` **utilise quand meme les mips** : les textures de police (`minecraft:default/0`, seuls les mips 0 sont ecrits par le jeu) et les sprites sans mips echantillonnaient des mips vides -> alpha 0 -> invisibles (blend `SRC_ALPHA`). `BlazeSampler` utilise desormais `maxLod = 0` par defaut (le jeu precise `maxLod` quand il veut les mips).

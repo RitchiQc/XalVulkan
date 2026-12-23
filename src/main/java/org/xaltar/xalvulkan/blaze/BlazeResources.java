@@ -124,6 +124,10 @@ final class BlazeResources {
 
         @Override
         public boolean awaitCompletion(long timeoutNanos) {
+            VkBlazeEncoder encoder = Blaze.encoder();
+            if (encoder != null) {
+                encoder.submitIfIdle();
+            }
             VulkanContext context = Blaze.context();
             if (context != null) {
                 context.waitIdle();

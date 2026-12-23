@@ -448,6 +448,18 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /** Soumet le travail enregistre si aucune render pass n'est ouverte (utilise par GpuFence.awaitCompletion). */
+    void submitIfIdle() {
+        lockFrame();
+        try {
+            if (frameOpen && currentRenderPass == 0) {
+                submitAndWaitLocked();
+            }
+        } finally {
+            unlockFrame();
+        }
+    }
+
     private void submitAndWaitLocked() {
         if (!frameOpen) {
             return;
@@ -1169,12 +1181,19 @@ final class VkBlazeEncoder implements CommandEncoder {
             StringBuilder top = new StringBuilder();
             colors.entrySet().stream().sorted((a, b2) -> b2.getValue() - a.getValue()).limit(5)
                     .forEach(e -> top.append(String.format(" #%06x:%d", e.getKey(), e.getValue())));
-            Blaze.trace("dump " + tag + " " + width + "x" + height + " : nonNoirs " + nonZero
+            String dumpLine = "DUMPTEX " + tag + " " + width + "x" + height + " : nonNoirs " + nonZero
                     + " (" + String.format("%.3f", 100.0 * nonZero / Math.max(1, total)) + "%) bbox "
                     + (maxX >= 0 ? minX + "," + minY + ".." + maxX + "," + maxY : "aucun")
                     + " moyenne " + (sumR / Math.max(1, total)) + "/" + (sumG / Math.max(1, total))
                     + "/" + (sumB / Math.max(1, total)) + " alpha0 " + alphaZero + " alpha255 " + alphaFull
-                    + " couleurs" + top);
+                    + " couleurs" + top;
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of(
+                        System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
+                        dumpLine + System.lineSeparator(),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+            }
             staging.close();
         } catch (Throwable error) {
             Blaze.trace("dump echec " + error);

@@ -255,6 +255,10 @@ public final class Blaze {
         }
     }
 
+    static VkBlazeEncoder encoder() {
+        return encoder;
+    }
+
     static void encoder(VkBlazeEncoder value) {
         encoder = value;
     }
