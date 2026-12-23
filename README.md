@@ -122,7 +122,28 @@ Notes :
 - LWJGL initialise Vulkan automatiquement (`org.lwjgl.vulkan.explicitInit=false`) : la sonde tolère un `VK.create()` déjà effectué et ne détruit que ce qu'elle a créé.
 - `lwjgl-vulkan` (version exacte de la cible : 3.3.3 pour 1.21.11, 3.4.1 pour 26.1) est embarqué en Jar-in-Jar, car Minecraft ne le charge jamais.
 
-## Feuille de route
+## Profil de performance mesuré (spark)
+
+Profil Spark d'une session en jeu 1.21.11 (AMD Ryzen 7 9800X3D + RX 9070 XT, 1722×889 puis 3440×1440, Voxy + Sodium, V-Sync désactivé, **600–880 FPS** en flip OpenGL natif) — décodage du protobuf `spark_sampler.proto` (temps **self** et **total** sur le Render thread) :
+
+| Poste | Part du Render thread | Propriétaire |
+|---|---|---|
+| `glfwSwapBuffers` (présentation + attente GPU) | **58,4 %** | OpenGL / pilote / DWM |
+| `LevelRenderer.renderLevel` (enregistrement de la frame) | 25,0 % | vanilla + Sodium + Wurst + Litematica |
+| ↳ terrain Sodium (`drawChunkLayer` → `DefaultChunkRenderer.render`) | 7,9 % | Sodium |
+| ↳ `setupTerrain` → `OcclusionCuller.findVisible` | 4,1 % | Sodium |
+| ↳ `Wurst MobEspHack.onRender` (`drawOutlinedBoxes`) | 4,4 % | Wurst (hack actif) |
+| ↳ `SkyRenderer` (soleil/lune/étoiles/nuages) | 3,1 % | vanilla |
+| ↳ overlays Litematica | 1,2 % | Litematica |
+| `GuiRenderer` (HUD) + `Gui` + sous-titres | 8,1 % | vanilla |
+| `DynamicUniforms` / `MappableRingBuffer` (fences GPU) | ~2,0 % | Blaze3D |
+| **XalVulkan + XalOptimizer** | **< 0,1 %** (absents du top) | — |
+
+Lecture : la frame (~1,13 ms à 880 FPS) se décompose en **~0,37 ms de CPU** (enregistrement des commandes) et **~0,76 ms d'attente GPU/présentation** sérialisées dans `SwapBuffers`. Conséquence : sans toucher au visuel (résolution, qualité, culling), le seul levier restant côté XalVulkan/XalOptimizer est de l'ordre de quelques pour cent ; les gros postes restants appartiennent au jeu, à Sodium/Wurst/Litematica et au chemin de présentation OpenGL.
+
+Mesure du **blit natif** (`-Dxalvulkan.native=true -Dxalvulkan.frame=true -Dxalvulkan.native.source=game`) pour comparaison : lecture PBO + une seule copie vers le staging mappé + `vkCmdCopyBufferToImage` + draw + `vkQueuePresentKHR` = **0,15–0,25 ms/frame** de surcoût (`acquire` 0,02–0,10 ms, `présent` 0,06–0,33 ms), soit un coût total inférieur à celui du compositeur V3.2 (`FrameCompositor` : lecture 0,45 ms + Vulkan 0,16 ms).
+
+
 
 | Étape | Contenu |
 |---|---|
