@@ -34,6 +34,18 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
+    private static final int PASS_BATCH = passBatch();
+
+    private static int passBatch() {
+        String value = System.getenv("XALVULKAN_BLAZE_PASSBATCH");
+        try {
+            return value == null ? 8 : Math.max(1, Integer.parseInt(value.trim()));
+        } catch (NumberFormatException error) {
+            return 8;
+        }
+    }
+
+    private int pendingPasses;
     private int passCount;
     private int guiDescTrace;
     private int presentTrace;
@@ -85,10 +97,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             cmd = new VkCommandBuffer(out.get(0), vk);
             commandHandle = out.get(0);
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(2, stack);
-            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(16384);
-            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(40960);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(2048);
+            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(6144);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(8192).pPoolSizes(sizes);
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(1024).pPoolSizes(sizes);
             LongBuffer pool = stack.mallocLong(1);
             BlazeResources.check(vkCreateDescriptorPool(vk, poolInfo, null, pool), "vkCreateDescriptorPool (blaze)");
             descriptorPool = pool.get(0);
@@ -461,6 +473,13 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /** Fin de render pass : soumet par lots (le jeu enchaine des milliers de passes d'animation d'atlas). */
+    void passDone() {
+        if (++pendingPasses >= PASS_BATCH) {
+            submitAndWait();
+        }
+    }
+
     /** Soumet le travail enregistre si aucune render pass n'est ouverte (utilise par GpuFence.awaitCompletion). */
     void submitIfIdle() {
         lockFrame();
@@ -479,6 +498,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze)");
         frameOpen = false;
+        pendingPasses = 0;
         try (MemoryStack stack = stackPush()) {
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(commandHandle));

@@ -65,7 +65,8 @@ final class BlazePipelines {
         }
         for (RenderPipeline.UniformDescription uniform : source.getUniforms()) {
             if (uniform.type() == UniformType.TEXEL_BUFFER) {
-                throw new IllegalStateException("uniform TEXEL_BUFFER non supporté (blaze)");
+                throw new IllegalStateException("uniform TEXEL_BUFFER non supporte (blaze) : "
+                        + source.getLocation() + " / " + uniform.name());
             }
             bindings.put(uniform.name(), index++);
             uniformTypes.add(uniform.type());

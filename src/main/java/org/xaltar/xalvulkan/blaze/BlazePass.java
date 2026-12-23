@@ -327,7 +327,9 @@ final class BlazePass implements RenderPass {
         }
         try {
             if (dirty) {
-                set = enc.freshDescriptorSet(pipeline);
+                if (System.getenv("XALVULKAN_BLAZE_NORESETSETS") == null) {
+                    set = enc.freshDescriptorSet(pipeline);
+                }
                 enc.updateDescriptors(pipeline, set, views, samplers, uniforms);
                 dirty = false;
                 bound = false;
@@ -524,7 +526,7 @@ final class BlazePass implements RenderPass {
         try {
             vkCmdEndRenderPass(cmd);
             enc.endRenderPass();
-            enc.submitAndWait();
+            enc.passDone();
         } finally {
             enc.unlockFrame();
         }
