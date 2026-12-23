@@ -53,6 +53,10 @@ public final class Blaze {
         }
     }
 
+    static boolean traceEnabled() {
+        return TRACE_ENABLED;
+    }
+
     static void trace(String message) {
         lastStep = message;
         if (TRACE_ENABLED) {

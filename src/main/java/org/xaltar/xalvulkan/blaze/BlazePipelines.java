@@ -24,6 +24,8 @@ final class BlazePipelines {
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private static int traced;
+    private static final boolean NO_DEPTH = System.getenv("XALVULKAN_BLAZE_NODEPTH") != null;
+    private static final boolean NO_CULL = System.getenv("XALVULKAN_BLAZE_NOCULL") != null;
 
     private BlazePipelines() {
     }
@@ -121,6 +123,28 @@ final class BlazePipelines {
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline fragment SPIR-V ok (" + fragment.length + " octets)");
         }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERTPOS") != null && label.contains("gui")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg4:v", true,
+                    "#version 450\nlayout(location = 0) in vec3 Position;\nlayout(location = 0) out vec4 vertexColor;\nvoid main() { vec2 ndc = vec2(Position.x / 213.5, Position.y / 120.0) - 1.0; gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0); vertexColor = vec4(1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGFRAG") != null && label.contains("gui")) {
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg3:f", false,
+                    "#version 450\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(0.0, 1.0, 0.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGFRAG2") != null && label.contains("gui")) {
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg5:f", false,
+                    "#version 450\nlayout(location = 0) in vec4 vertexColor;\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(vertexColor.rgb, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGVERT") != null && label.contains("gui")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg3:v", true,
+                    "#version 450\nvoid main() { vec2 p = vec2(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0); gl_Position = vec4(p, 0.0, 1.0); }\n");
+        }
+        if (System.getenv("XALVULKAN_BLAZE_FORCEDEBUG") != null && label.contains("gui")) {
+            vertex = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg2:v", true,
+                    "#version 450\nlayout(location = 0) out vec2 uv;\nvoid main() { vec2 p = vec2(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0); uv = p; gl_Position = vec4(p, 0.0, 1.0); }\n");
+            fragment = org.xaltar.xalvulkan.nativevk.GlslToSpirv.compile("dbg2:f", false,
+                    "#version 450\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(0.0, 1.0, 0.0, 1.0); }\n");
+        }
         long handle = build(context, renderPass, pipelineLayout, source, vertex, fragment);
         Blaze.trace("pipeline ok " + label);
         if (trace) {
@@ -188,22 +212,22 @@ final class BlazePipelines {
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
                         .polygonMode(BlazeState.polygonMode(source.getPolygonMode().name(),
                                 BlazeFeatures.wireframe))
-                        .cullMode(BlazeState.cullMode(source.isCull()))
-                        .frontFace(VK_FRONT_FACE_CLOCKWISE).lineWidth(1.0f);
+                        .cullMode(NO_CULL ? VK_CULL_MODE_NONE : BlazeState.cullMode(source.isCull()))
+                        .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE).lineWidth(1.0f);
                 var multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
                         .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
                 var depth = VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
-                        .depthTestEnable(source.wantsDepthTexture()
+                        .depthTestEnable(!NO_DEPTH && source.wantsDepthTexture()
                                 && source.getDepthTestFunction()
                                 != com.mojang.blaze3d.platform.DepthTestFunction.NO_DEPTH_TEST)
-                        .depthWriteEnable(source.isWriteDepth() && source.wantsDepthTexture())
+                        .depthWriteEnable(!NO_DEPTH && source.isWriteDepth() && source.wantsDepthTexture())
                         .depthCompareOp(BlazeState.compareOp(source.getDepthTestFunction().name()));
                 var blend = source.getBlendFunction().orElse(null);
                 var attachment = VkPipelineColorBlendAttachmentState.calloc(1, stack);
                 attachment.get(0).colorWriteMask(0xF);
-                if (blend != null) {
+                if (blend != null && System.getenv("XALVULKAN_BLAZE_NOBLEND") == null) {
                     attachment.get(0).blendEnable(true)
                             .srcColorBlendFactor(BlazeState.blendFactor(blend.sourceColor().name()))
                             .dstColorBlendFactor(BlazeState.blendFactor(blend.destColor().name()))
@@ -218,6 +242,18 @@ final class BlazePipelines {
                 var dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
                         .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR));
+                if (System.getenv("XALVULKAN_BLAZE_DUMPSTATE") != null) {
+                    Blaze.trace("etats " + source.getLocation() + " cull " + raster.cullMode() + " front " + raster.frontFace()
+                            + " depthTest " + depth.depthTestEnable() + " depthWrite " + depth.depthWriteEnable()
+                            + " compare " + depth.depthCompareOp() + " blend " + attachment.get(0).blendEnable()
+                            + " srcC " + attachment.get(0).srcColorBlendFactor() + " dstC " + attachment.get(0).dstColorBlendFactor()
+                            + " topo " + assembly.topology() + " stride " + binding.get(0).stride()
+                            + " attrs " + inputs.size() + " cwMask " + attachment.get(0).colorWriteMask());
+                    for (int i = 0; i < inputs.size(); i++) {
+                        Blaze.trace("  attr " + attrs.get(i).location() + " fmt " + attrs.get(i).format()
+                                + " off " + attrs.get(i).offset());
+                    }
+                }
                 var info = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 info.get(0).sType(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO)
                         .pStages(stages).pVertexInputState(vertexInput).pInputAssemblyState(assembly)

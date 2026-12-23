@@ -21,6 +21,7 @@ import static org.lwjgl.vulkan.VK10.*;
 /** Presentation Vulkan du backend Blaze3D : blit plein ecran (shader) de la texture de frame du jeu vers une image de la swapchain de XalVulkan. */
 final class BlazePresenter implements AutoCloseable {
     private static final boolean NO_PRESENT = System.getenv("XALVULKAN_BLAZE_NOPRESENT") != null;
+    private static final boolean DEBUG_READBACK = System.getenv("XALVULKAN_BLAZE_DEBUG_RB") != null;
     private static final String VERTEX = "#version 450\n"
             + "layout(location = 0) out vec2 vUv;\n"
             + "void main() {\n"
@@ -118,6 +119,9 @@ final class BlazePresenter implements AutoCloseable {
         int height = swapchain.height();
         ensurePipeline(format);
         updateDescriptor(view.view);
+        if (DEBUG_READBACK) {
+            enc.debugReadback(view.texture);
+        }
         VkCommandBuffer cmd = enc.frame();
         enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         long fb = framebuffer(image, format, width, height);

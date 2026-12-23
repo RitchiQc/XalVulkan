@@ -109,7 +109,15 @@ final class BlazeShaders {
 
     static byte[] compile(String key, boolean vertex, String glsl,
             Map<String, Integer> bindings, Map<String, Integer> locations) {
-        return GlslToSpirv.compile(key, vertex, patch(glsl, vertex, bindings, locations));
+        String patched = patch(glsl, vertex, bindings, locations);
+        if (System.getenv("XALVULKAN_BLAZE_DUMPSHADERS") != null) {
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of(
+                        "xalvulkan-shader-" + key.replace(':', '_').replace('/', '_') + ".glsl"), patched);
+            } catch (Throwable ignored) {
+            }
+        }
+        return GlslToSpirv.compile(key, vertex, patched);
     }
 
     static String patch(String glsl, boolean vertex,
@@ -131,7 +139,10 @@ final class BlazeShaders {
             out = rewriteSimple(out, bindings);
         }
         out = assignStageLocations(out, vertex ? nextIn : 0, vertex ? null : locations);
-        if (vertex && BlazeFeatures.zRemap) {
+        if (!vertex && System.getenv("XALVULKAN_BLAZE_KEEPDISCARD") == null) {
+            out = out.replace("if (color.a == 0.0)", "if (false)");
+        }
+        if (vertex && BlazeFeatures.zRemap && System.getenv("XALVULKAN_BLAZE_ZREMAP") != null) {
             out = GL_POSITION.matcher(out).replaceAll(
                     "$1$2; gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5;");
         }

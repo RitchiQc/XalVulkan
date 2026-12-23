@@ -25,6 +25,8 @@ import static org.lwjgl.vulkan.VK10.*;
  */
 final class BlazePass implements RenderPass {
     private static final boolean NO_DRAW = System.getenv("XALVULKAN_BLAZE_NODRAW") != null;
+    private static final boolean NO_SCISSOR = System.getenv("XALVULKAN_BLAZE_NOSCISSOR") != null;
+    private static final boolean POS_VIEW = System.getenv("XALVULKAN_BLAZE_POSVIEW") != null;
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private final VkBlazeEncoder enc;
@@ -41,6 +43,8 @@ final class BlazePass implements RenderPass {
     private final Map<String, Long> views = new HashMap<>();
     private final Map<String, Long> samplers = new HashMap<>();
     private final Map<String, long[]> uniforms = new HashMap<>();
+    private int bindTrace;
+    private int vdump;
     private int scissorX;
     private int scissorY;
     private int scissorW;
@@ -105,7 +109,7 @@ final class BlazePass implements RenderPass {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle());
         try (MemoryStack stack = stackPush()) {
             VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
-            viewport.get(0).x(0f).y(height).width(width).height(-height).minDepth(0f).maxDepth(1f);
+            viewport.get(0).x(0f).y(POS_VIEW ? 0f : height).width(width).height(POS_VIEW ? height : -height).minDepth(0f).maxDepth(1f);
             vkCmdSetViewport(cmd, 0, viewport);
             VkRect2D.Buffer rect = VkRect2D.calloc(1, stack);
             rect.get(0).offset(o -> o.x(scissorX).y(scissorY))
@@ -145,12 +149,36 @@ final class BlazePass implements RenderPass {
             return;
         }
         uniforms.put(name, new long[] {buffer.buffer, slice.offset(), slice.length()});
+        dumpUbo(name, buffer, slice.offset(), slice.length());
         dirty = true;
+    }
+
+    private static final Map<String, Integer> DUMP_COUNTS = new HashMap<>();
+
+    private static void dumpUbo(String name, BlazeResources.BlazeBuffer buffer, long offset, long length) {
+        if (!Blaze.traceEnabled()) {
+            return;
+        }
+        if (!name.equals("Projection") && !name.equals("DynamicTransforms")) {
+            return;
+        }
+        int dumpCount = DUMP_COUNTS.merge(name, 1, Integer::sum);
+        if (dumpCount > 3 && (dumpCount <= 2500 || dumpCount % 50 != 0)) {
+            return;
+        }
+        java.nio.ByteBuffer data = buffer.view.duplicate();
+        data.order(java.nio.ByteOrder.nativeOrder());
+        data.position((int) offset);
+        StringBuilder sb = new StringBuilder("ubo#" + dumpCount + " " + name + " @" + offset + " len " + length + " :");
+        for (int i = 0; i < 24 && (i + 1) * 4 <= length && data.remaining() >= 4; i++) {
+            sb.append(' ').append(String.format("%.4f", data.getFloat()));
+        }
+        Blaze.trace(sb.toString());
     }
 
     @Override
     public void enableScissor(int x, int y, int width, int height) {
-        if (!usable()) {
+        if (!usable() || NO_SCISSOR) {
             return;
         }
         scissorX = Math.max(0, x);
@@ -193,6 +221,17 @@ final class BlazePass implements RenderPass {
         try (MemoryStack stack = stackPush()) {
             vkCmdBindVertexBuffers(cmd, slot, stack.longs(blaze.buffer), stack.longs(0L));
         }
+        if (bindTrace++ < 6) {
+            Blaze.trace("bind vertex slot " + slot + " stride-size " + blaze.size());
+        }
+        if (vdump++ < 3) {
+            StringBuilder sb = new StringBuilder("vbuf " + blaze.size() + " :");
+            java.nio.ByteBuffer data = blaze.view.duplicate();
+            for (int i = 0; i < 32 && i < data.capacity(); i++) {
+                sb.append(' ').append(String.format("%02x", data.get(i) & 0xFF));
+            }
+            Blaze.trace(sb.toString());
+        }
     }
 
     @Override
@@ -205,6 +244,9 @@ final class BlazePass implements RenderPass {
             return;
         }
         vkCmdBindIndexBuffer(cmd, blaze.buffer, 0L, BlazeState.indexType(type.bytes));
+        if (bindTrace++ < 6) {
+            Blaze.trace("bind index bytes " + type.bytes + " size " + blaze.size());
+        }
     }
 
     private boolean flush() {
@@ -218,9 +260,11 @@ final class BlazePass implements RenderPass {
                 bound = false;
             }
             if (!bound) {
-                try (MemoryStack stack = stackPush()) {
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0,
-                            stack.longs(set), null);
+                if (System.getenv("XALVULKAN_BLAZE_NODESCSET") == null) {
+                    try (MemoryStack stack = stackPush()) {
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0,
+                                stack.longs(set), null);
+                    }
                 }
                 bound = true;
             }

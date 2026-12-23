@@ -563,11 +563,15 @@ final class VkBlazeEncoder implements CommandEncoder {
             layouts.put(dt.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         }
         beginRenderPass(renderPass);
+        if (System.getenv("XALVULKAN_BLAZE_DEBUGTRI") != null) {
+            BlazeDebugTriangle.draw(buffer, renderPass, width, height);
+        }
         return new BlazePass(this, buffer, width, height, ct.vkFormat, depthFormat);
     }
 
     @Override
     public void clearColorTexture(GpuTexture texture, int color) {
+        Blaze.trace("clear color " + texture.getLabel() + " " + Integer.toHexString(color));
         lockFrame();
         try {
             clearColorTextureLocked(texture, color);
@@ -606,6 +610,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     @Override
     public void clearDepthTexture(GpuTexture texture, double depth) {
+        Blaze.trace("clear depth " + texture.getLabel() + " " + depth);
         lockFrame();
         try {
             clearDepthTextureLocked(texture, depth);
@@ -681,6 +686,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             return detached(slice.length());
         }
         ByteBuffer view = buffer.view.duplicate();
+        view.order(java.nio.ByteOrder.nativeOrder());
         int offset = (int) slice.offset();
         view.position(offset);
         view.limit((int) Math.min(buffer.view.capacity(), offset + slice.length()));
@@ -968,6 +974,57 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         if ((to.usage() & BlazeState.TEXTURE_BINDING) != 0) {
             transition(to.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+    }
+
+    private int debugReadbacks;
+
+    /** Readback CPU de quelques pixels au centre d'une texture (diagnostic d'affichage). */
+    void debugReadback(BlazeTextures.BlazeTexture texture) {
+        if (debugReadbacks++ > 4 && debugReadbacks % 300 != 0) {
+            return;
+        }
+        lockFrame();
+        try {
+            int width = texture.getWidth(0);
+            int height = texture.getHeight(0);
+            int x = Math.max(0, width / 2 - 1);
+            int y = Math.max(0, height / 2 - 1);
+            BlazeResources.BlazeBuffer staging = new BlazeResources.BlazeBuffer(context,
+                    BlazeState.BUFFER_COPY_DST, 16L, null);
+            VkCommandBuffer buffer = frame();
+            transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            try (MemoryStack stack = stackPush()) {
+                VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+                region.get(0).bufferOffset(0L).bufferRowLength(0).bufferImageHeight(0)
+                        .imageSubresource(s -> s.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0)
+                                .baseArrayLayer(0).layerCount(1))
+                        .imageOffset(o -> o.x(x).y(y).z(0))
+                        .imageExtent(e -> e.width(2).height(2).depth(1));
+                vkCmdCopyImageToBuffer(buffer, texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        staging.buffer, region);
+            }
+            transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            BlazeResources.check(vkEndCommandBuffer(buffer), "vkEndCommandBuffer (debug)");
+            frameOpen = false;
+            try (MemoryStack stack = stackPush()) {
+                VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(commandHandle));
+                BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
+                        "vkQueueSubmit (debug)");
+            }
+            vkQueueWaitIdle(context.graphicsQueue());
+            java.nio.ByteBuffer data = staging.view.duplicate();
+            StringBuilder sb = new StringBuilder("readback " + texture.getLabel() + " " + width + "x" + height + " :");
+            for (int i = 0; i < 16; i++) {
+                sb.append(' ').append(data.get(i) & 0xFF);
+            }
+            Blaze.trace(sb.toString());
+            staging.close();
+        } catch (Throwable error) {
+            Blaze.trace("readback echec " + error);
+        } finally {
+            unlockFrame();
         }
     }
 

@@ -80,6 +80,7 @@ final class BlazeResources {
                 PointerBuffer pointer = stack.mallocPointer(1);
                 check(vkMapMemory(device, memory, 0, bytes, 0, pointer), "vkMapMemory (blaze)");
                 view = MemoryUtil.memByteBuffer(pointer.get(0), (int) bytes);
+                view.order(java.nio.ByteOrder.nativeOrder());
                 if (upload != null) {
                     view.put(upload.duplicate());
                 }

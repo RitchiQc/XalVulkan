@@ -1,4 +1,14 @@
 # Changelog
+## 0.19.7 (Phase 2.1 - rendu du menu Blaze3D Vulkan operationnel)
+
+- **Cause racine de l'ecran noir : ordre des octets** : `ByteBuffer.duplicate()` (java.nio) remet l'ordre a BIG_ENDIAN (l'ordre n'est pas copie). Les buffers mappes (`BlazeBuffer.view`) exposes aux `MappedView` du jeu via `mapBuffer` ecrivaient donc les floats en gros-boutiste (`Std140Builder.putFloat`) : `DynamicTransforms`/`ModelViewMat` lues a l'envers par le GPU -> positions degeneres -> aucun triangle visible. `view.order(ByteOrder.nativeOrder())` sur `BlazeBuffer` **et sur le duplicate de `mapBuffer`** (plus `dumpUbo`).
+- **zRemap desactive par defaut** : les matrices Blaze3D 1.21.11 sortent deja en convention Vulkan (`z_ndc = 1.0` pour le GUI) ; `z*0.5 + w*0.5` poussait z a 1.5 -> clippe par le far plane. Desormais opt-in (`XALVULKAN_BLAZE_ZREMAP`).
+- **Discard neutralise par defaut** (`gui.fsh` : `if (color.a == 0.0) discard;` -> `if (false)`) : `vertexColor.a` est lu a 0 pour les quads GUI, le discard effacait tout l'ecran ; contournement (`XALVULKAN_BLAZE_KEEPDISCARD` pour revenir au comportement d'origine). A raffiner.
+- **frontFace revient a COUNTER_CLOCKWISE** : avec le viewport a hauteur negative, `CLOCKWISE` faisait eliminer tous les quads par le cull BACK.
+- **Imports GLSL resolves** (`#moj_import <minecraft:...>` -> `assets/<ns>/shaders/include/<fichier>`, ligne `#version` retiree) et **blocs uniform detectes dans les shaders** (`Globals`, `Projection`, `DynamicTransforms`...) ajoutes au layout de descripteurs (fini l'echec `binding` du shader `minecraft:blur/0`).
+- **Verifie en direct** : le menu principal s'affiche (panorama, logo, boutons) via Vulkan ; 0 TDR, 0 `VK_ERROR_DEVICE_LOST`.
+
+## 0.19.6 (intermediaire - imports + blocs uniform + frontFace)
 ## 0.19.5 (Phase 2.1 - correctifs TDR / device perdu)
 
 - **Serialisation de l'encodeur** : `VkBlazeEncoder` protege enregistrement, soumission et presentation par un `ReentrantLock` (le reload des ressources tourne sur des threads workers pendant que le render thread presente l'ecran de chargement) ; un upload demande pendant une render pass est differe a la fin de la pass.
