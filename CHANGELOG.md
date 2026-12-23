@@ -1,4 +1,9 @@
 # Changelog
+## 0.15.20
+
+- **Correctif de course sur le staging mappé** : en mode `game`, la lecture OpenGL écrivait dans le staging mappé **avant** l'attente de la soumission précédente — le `vkCmdCopyBufferToImage` de la frame N-1 pouvait donc lire des pixels déjà réécrits. `NativeTexturedQuadPresenter.awaitPreviousSubmit()` (publique, idempotente via `fenceWaited`) est appelée par `XalVulkan` juste avant `readNativeFrame` ; `present` la réutilise au lieu de refaire l'attente.
+- Résultats mesurés du run 0.15.19 (fenêtre 1722×889 au démarrage, comme attendu) : **`frame` 0,15–0,25 ms** contre 0,4–0,7 ms avant 0.15.16 (une seule copie de frame), `acquire` 0,02–0,10 ms, `présent` 0,06–0,33 ms ; **324–508 FPS en 3440×1440** et **568–580 FPS en 1722×889** en jeu, 60 FPS au menu (limiteur du jeu).
+
 ## 0.15.19
 
 - **Diagnostic du blocage `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`** : le log 0.15.18 montre les **20 reprises sur 20 s toutes en échec**, même en jeu → la fenêtre n'est pas « occupée passagèrement » mais **détenue en permanence par le plein écran exclusif OpenGL** (Minecraft démarré en plein écran : le contexte GL possède le HWND, aucune swapchain DXGI n'est possible). Quand le jeu démarre en fenêtré (1722×889), la création réussit et la bascule plein écran ultérieure ne gêne plus.

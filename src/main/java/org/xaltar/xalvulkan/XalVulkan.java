@@ -600,6 +600,9 @@ public final class XalVulkan implements ClientModInitializer {
                     ByteBuffer frameBuffer = nativeFrameBuffer;
                     int phase = 0;
                     if (frameBuffer != null && nativeSourceGame()) {
+                        // Attendre la fin du blit précédent AVANT d'écrire dans le staging mappé :
+                        // sinon la lecture GL écrase les pixels encore lus par le GPU.
+                        presenter.awaitPreviousSubmit();
                         readNativeFrame(frameBuffer, presenter.textureWidth(), presenter.textureHeight());
                         presenter.renderAndPresentStaged();
                     } else {

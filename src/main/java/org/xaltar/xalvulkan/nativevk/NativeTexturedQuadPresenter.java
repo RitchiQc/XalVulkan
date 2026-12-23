@@ -124,6 +124,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     private volatile long acquireNanos;
     private volatile long frameNanos;
     private volatile ByteBuffer stagingMapping;
+    private boolean fenceWaited;
     private boolean closed;
 
     private NativeTexturedQuadPresenter(
@@ -557,6 +558,22 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         present(null, rgba, false);
     }
 
+    /**
+     * Attend la fin de la soumission précédente avant de réécrire le staging mappé : la
+     * lecture OpenGL peut ainsi écrire dans la mémoire Vulkan sans course avec le
+     * {@code vkCmdCopyBufferToImage} de la frame précédente. Appelée automatiquement par
+     * {@code present} si l'appelant ne l'a pas déjà fait.
+     */
+    public void awaitPreviousSubmit() {
+        if (fenceWaited) {
+            return;
+        }
+        VkDevice device = context.device();
+        check(vkWaitForFences(device, swapchain.fence(), true, NO_TIMEOUT), "vkWaitForFences");
+        check(vkResetFences(device, swapchain.fence()), "vkResetFences");
+        fenceWaited = true;
+    }
+
     private void present(byte[] bytes, ByteBuffer direct, boolean staged) {
         long frameBegin = System.nanoTime();
         VkDevice device = context.device();
@@ -566,8 +583,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         try (MemoryStack stack = stackPush()) {
             // Attente de la soumission précédente (pas de la présentation) : libère le command
             // buffer, le staging et les sémaphores avant de réécrire la texture.
-            check(vkWaitForFences(device, swapchain.fence(), true, NO_TIMEOUT), "vkWaitForFences");
-            check(vkResetFences(device, swapchain.fence()), "vkResetFences");
+            awaitPreviousSubmit();
             if (bytes != null) {
                 if (stagingMapping != null) {
                     stagingMapping.clear();
@@ -662,6 +678,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
                     .pCommandBuffers(commandBuffers)
                     .pSignalSemaphores(signalSemaphore);
             check(vkQueueSubmit(queue, submit, swapchain.fence()), "vkQueueSubmit");
+            fenceWaited = false;
 
             VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR)
