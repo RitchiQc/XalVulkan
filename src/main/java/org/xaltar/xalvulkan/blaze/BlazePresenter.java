@@ -128,6 +128,25 @@ final class BlazePresenter implements AutoCloseable {
                 atlasDumped = true;
                 enc.debugDumpTexture(BlazeTextures.UI_ATLAS, "atlas gui");
                 enc.debugDumpTexture(BlazeTextures.BLOCKS_ATLAS, "atlas blocks");
+                java.util.List<BlazeTextures.BlazeTexture> recent;
+                synchronized (BlazeTextures.RECENT) {
+                    recent = new java.util.ArrayList<>(BlazeTextures.RECENT);
+                }
+                enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("minecraft:default/0"), "tex minecraft:default/0");
+                enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("minecraft:include/default/0"), "tex include/default/0");
+                enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("minecraft:hud/heart/full"), "tex hud/heart/full");
+                int shown = 0;
+                for (BlazeTextures.BlazeTexture t : recent) {
+                    String l = t.getLabel();
+                    if (l == null || (!l.contains("default") && !l.contains("widget")
+                            && !l.contains("hud") && !l.contains("font"))) {
+                        continue;
+                    }
+                    if (shown++ >= 3) {
+                        break;
+                    }
+                    enc.debugDumpTexture(t, "tex " + l);
+                }
             }
         }
         VkCommandBuffer cmd = enc.frame();

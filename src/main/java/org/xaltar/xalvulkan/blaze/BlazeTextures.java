@@ -17,6 +17,10 @@ final class BlazeTextures {
     static volatile BlazeTexture UI_ATLAS;
     static volatile BlazeTexture BLOCKS_ATLAS;
     static volatile boolean MENU_SEEN;
+    static final java.util.List<BlazeTexture> RECENT = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    static final java.util.Map<String, BlazeTexture> BY_LABEL =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+    private static int viewTrace;
     private static final boolean NO_DESTROY = System.getenv("XALVULKAN_BLAZE_NODESTROY") != null;
     private static final boolean KEEP_IMAGES = System.getenv("XALVULKAN_BLAZE_KEEPIMG") != null;
     private static final boolean KEEP_VIEWS = System.getenv("XALVULKAN_BLAZE_KEEPVIEW") != null;
@@ -41,6 +45,15 @@ final class BlazeTextures {
             }
             if (label.contains("atlas/blocks")) {
                 BLOCKS_ATLAS = this;
+            }
+            if (!label.contains("atlas")) {
+                BY_LABEL.put(label, this);
+                synchronized (RECENT) {
+                    RECENT.add(0, this);
+                    if (RECENT.size() > 40) {
+                        RECENT.remove(40);
+                    }
+                }
             }
             VkDevice device = context.device();
             depth = format.hasDepthAspect();
@@ -137,6 +150,9 @@ final class BlazeTextures {
                 BlazeResources.check(vkCreateImageView(context.device(), info, null, out),
                         "vkCreateImageView (blaze)");
                 view = out.get(0);
+                if (Blaze.traceEnabled() && viewTrace++ < 80) {
+                    Blaze.trace("vue " + view + " <- " + texture.getLabel());
+                }
                 texture.openViews.add(this);
             }
         }

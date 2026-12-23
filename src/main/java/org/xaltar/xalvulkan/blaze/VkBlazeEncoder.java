@@ -35,6 +35,9 @@ final class VkBlazeEncoder implements CommandEncoder {
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private int passCount;
+    private int guiDescTrace;
+    private int writeTrace;
+    private int usageTrace;
     private int traceUploads;
     private int mipTrace;
     private int uploadCount;
@@ -58,6 +61,8 @@ final class VkBlazeEncoder implements CommandEncoder {
     private final List<Runnable> deferredUploads = new ArrayList<>();
     private long currentRenderPass;
     private GpuTextureView dummyView;
+    private BlazeResources.BlazeBuffer uniformSnapshot;
+    private long snapshotCursor;
     private GpuSampler dummySampler;
     private GpuBuffer dummyUniform;
     private BlazePresenter presenter;
@@ -103,10 +108,37 @@ final class VkBlazeEncoder implements CommandEncoder {
                         .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer (blaze)");
             }
             frameOpen = true;
+            snapshotCursor = 0L;
             BlazeResources.check(vkResetDescriptorPool(vk, descriptorPool, 0), "vkResetDescriptorPool (blaze)");
             descriptorSets.clear();
         }
         return cmd;
+    }
+
+    /** Copie immediate des octets d'un slice d'uniform dans un buffer interne : le ring DynamicUniforms du jeu peut reecrire le source avant l'execution du draw. */
+    long[] snapshotUniform(BlazeResources.BlazeBuffer source, long offset, long length) {
+        ByteBuffer view = source.view;
+        long size = Math.max(16L, Math.min(65536L, length));
+        if (view == null || offset < 0L || offset >= view.capacity()) {
+            return new long[] {source.buffer, offset, Math.max(16L, length)};
+        }
+        if (uniformSnapshot == null) {
+            uniformSnapshot = new BlazeResources.BlazeBuffer(context,
+                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE, 16L * 1024 * 1024, null);
+        }
+        long aligned = (snapshotCursor + 255L) & ~255L;
+        long need = (size + 255L) & ~255L;
+        if (aligned + need > uniformSnapshot.size()) {
+            aligned = 0L;
+        }
+        int count = (int) Math.min(size, view.capacity() - offset);
+        ByteBuffer src = view.duplicate();
+        src.position((int) offset).limit((int) offset + count);
+        ByteBuffer dst = uniformSnapshot.view.duplicate();
+        dst.position((int) aligned);
+        dst.put(src);
+        snapshotCursor = aligned + need;
+        return new long[] {uniformSnapshot.buffer, aligned, need};
     }
 
     void barrier(long image, int aspect, int oldLayout, int newLayout, int baseMip, int levelCount) {
@@ -335,6 +367,12 @@ final class VkBlazeEncoder implements CommandEncoder {
             Blaze.trace("desc blit bindings " + pipeline.bindings()
                     + " spriteInfo " + (info == null ? "null" : (info[0] + "@" + info[1] + "+" + info[2]))
                     + " samplers " + pipeline.samplers() + " uniforms " + pipeline.uniformCount());
+        }
+        if (Blaze.traceEnabled() && String.valueOf(pipeline.source().getLocation()).contains("gui_text")
+                && guiDescTrace++ < 6) {
+            Blaze.trace("desc gui bindings " + pipeline.bindings() + " views " + views.keySet()
+                    + " samplers " + samplers.keySet() + " uniforms " + uniformValues.keySet()
+                    + " viewVal " + views.values());
         }
         try (MemoryStack stack = stackPush()) {
             VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(total, stack);
@@ -744,6 +782,10 @@ final class VkBlazeEncoder implements CommandEncoder {
                     + ", mip " + mipLevel + ")");
         }
         try {
+            if (Blaze.traceEnabled() && writeTrace++ < 8) {
+                Blaze.trace("writeToTexture image " + width + "x" + height + " at " + x + "," + y + " src "
+                        + sourceX + "," + sourceY + " -> " + texture.getLabel());
+            }
             BlazeTextures.BlazeTexture target = (BlazeTextures.BlazeTexture) texture;
             upload(target, mipLevel, depthOrLayer, x, y, width, height,
                     argbPixels(image, sourceX, sourceY, width, height, target.getFormat().pixelSize()));
@@ -756,6 +798,10 @@ final class VkBlazeEncoder implements CommandEncoder {
     public void writeToTexture(GpuTexture texture, ByteBuffer data, NativeImage.Format format, int mipLevel,
             int depthOrLayer, int x, int y, int width, int height) {
         try {
+            if (Blaze.traceEnabled() && writeTrace++ < 8) {
+                Blaze.trace("writeToTexture buffer fmt=" + format + " " + width + "x" + height + " at "
+                        + x + "," + y + " -> " + texture.getLabel());
+            }
             BlazeTextures.BlazeTexture target = (BlazeTextures.BlazeTexture) texture;
             upload(target, mipLevel, depthOrLayer, x, y, width, height,
                     convertPixels(data, format, width, height, target.getFormat().pixelSize()));
@@ -852,6 +898,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (uploadCount <= 60 || uploadCount % 100 == 0) {
             LOG.info("Blaze3D Vulkan : upload " + width + "x" + height + " mip " + mip + " -> "
                     + texture.getLabel() + " (bpp " + bpp + ")");
+        }
+        if (Blaze.traceEnabled() && usageTrace++ < 12) {
+            Blaze.trace("upload usage " + texture.getLabel() + " usage=" + texture.usage()
+                    + " fmt=" + texture.getFormat() + " mips=" + texture.getMipLevels()
+                    + " bind=" + ((texture.usage() & BlazeState.TEXTURE_BINDING) != 0));
         }
         if (trace) {
             LOG.info("Blaze3D Vulkan : [1/6] staging " + width + "x" + height + " bpp " + bpp
@@ -1085,20 +1136,45 @@ final class VkBlazeEncoder implements CommandEncoder {
             long sumR = 0;
             long sumG = 0;
             long sumB = 0;
-            for (int i = 0; i + 3 < total * 4; i += 4) {
-                int r = data.get(i) & 0xFF;
-                int g = data.get(i + 1) & 0xFF;
-                int b = data.get(i + 2) & 0xFF;
-                if ((r + g + b) > 8) {
-                    nonZero++;
+            long alphaZero = 0;
+            long alphaFull = 0;
+            int minX = width, minY = height, maxX = -1, maxY = -1;
+            java.util.Map<Integer, Integer> colors = new java.util.HashMap<>();
+            for (int y = 0; y < height; y++) {
+                int row = y * width * 4;
+                for (int x = 0; x < width; x++) {
+                    int i = row + x * 4;
+                    int r = data.get(i) & 0xFF;
+                    int g = data.get(i + 1) & 0xFF;
+                    int b = data.get(i + 2) & 0xFF;
+                    int a = data.get(i + 3) & 0xFF;
+                    if (a == 0) {
+                        alphaZero++;
+                    } else if (a == 255) {
+                        alphaFull++;
+                    }
+                    if ((r + g + b) > 8) {
+                        nonZero++;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                        colors.merge((r << 16) | (g << 8) | b, 1, Integer::sum);
+                    }
+                    sumR += r;
+                    sumG += g;
+                    sumB += b;
                 }
-                sumR += r;
-                sumG += g;
-                sumB += b;
             }
-            Blaze.trace("dump " + tag + " " + width + "x" + height + " : nonNoirs "
-                    + String.format("%.1f", 100.0 * nonZero / Math.max(1, total)) + "% moyenne "
-                    + (sumR / Math.max(1, total)) + "/" + (sumG / Math.max(1, total)) + "/" + (sumB / Math.max(1, total)));
+            StringBuilder top = new StringBuilder();
+            colors.entrySet().stream().sorted((a, b2) -> b2.getValue() - a.getValue()).limit(5)
+                    .forEach(e -> top.append(String.format(" #%06x:%d", e.getKey(), e.getValue())));
+            Blaze.trace("dump " + tag + " " + width + "x" + height + " : nonNoirs " + nonZero
+                    + " (" + String.format("%.3f", 100.0 * nonZero / Math.max(1, total)) + "%) bbox "
+                    + (maxX >= 0 ? minX + "," + minY + ".." + maxX + "," + maxY : "aucun")
+                    + " moyenne " + (sumR / Math.max(1, total)) + "/" + (sumG / Math.max(1, total))
+                    + "/" + (sumB / Math.max(1, total)) + " alpha0 " + alphaZero + " alpha255 " + alphaFull
+                    + " couleurs" + top);
             staging.close();
         } catch (Throwable error) {
             Blaze.trace("dump echec " + error);

@@ -44,6 +44,7 @@ final class BlazePass implements RenderPass {
     private final Map<String, Long> samplers = new HashMap<>();
     private final Map<String, long[]> uniforms = new HashMap<>();
     private int bindTrace;
+    private int bindTexTrace;
     private int vdump;
     private int guiDump;
     private int scissorTrace;
@@ -114,7 +115,7 @@ final class BlazePass implements RenderPass {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle());
         try (MemoryStack stack = stackPush()) {
             VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
-            viewport.get(0).x(0f).y(POS_VIEW ? 0f : height).width(width).height(POS_VIEW ? height : -height).minDepth(0f).maxDepth(1f);
+            viewport.get(0).x(0f).y(0f).width(width).height(height).minDepth(0f).maxDepth(1f);
             vkCmdSetViewport(cmd, 0, viewport);
             VkRect2D.Buffer rect = VkRect2D.calloc(1, stack);
             rect.get(0).offset(o -> o.x(scissorX).y(scissorY))
@@ -136,6 +137,12 @@ final class BlazePass implements RenderPass {
         }
         views.put(name, view.view);
         samplers.put(name, blaze.handle);
+        if (Blaze.traceEnabled() && view.texture.getLabel() != null
+                && view.texture.getLabel().contains("default") && bindTexTrace++ < 20) {
+            Blaze.trace("bindTexture " + name + " view " + view.view + " tex " + view.texture.getLabel()
+                    + " sampler " + blaze.handle + " pipeline " + (pipeline == null ? "?"
+                    : pipeline.source().getLocation()) + " pass " + width + "x" + height);
+        }
         dirty = true;
     }
 
@@ -153,7 +160,7 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("uniform etranger au backend Vulkan"));
             return;
         }
-        uniforms.put(name, new long[] {buffer.buffer, slice.offset(), slice.length()});
+        uniforms.put(name, enc.snapshotUniform(buffer, slice.offset(), slice.length()));
         dumpUbo(name, buffer, slice.offset(), slice.length());
         dirty = true;
     }

@@ -44,7 +44,7 @@ final class BlazeSampler extends GpuSampler {
                     .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .anisotropyEnable(anisotropySupported && anisotropy > 1)
                     .maxAnisotropy(Math.max(1, Math.min(anisotropy, 16)))
-                    .maxLod(maxLod.isPresent() ? (float) maxLod.getAsDouble() : VK_LOD_CLAMP_NONE);
+                    .maxLod(maxLod.isPresent() ? (float) maxLod.getAsDouble() : 0.0f);
             LongBuffer out = stack.mallocLong(1);
             BlazeResources.check(vkCreateSampler(context.device(), info, null, out),
                     "vkCreateSampler (blaze)");

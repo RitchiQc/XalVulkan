@@ -1,4 +1,16 @@
 # Changelog
+## 0.19.9 (Phase 2.1 - textes et textures GUI operationnels)
+
+- **Cause racine des textes/boutons sans texture : mipmapping du sampler** : en GL (Blaze3D), `FilterMode.NEAREST`/`LINEAR` = `GL_NEAREST`/`GL_LINEAR` = **mip 0 uniquement**. En Vulkan, `minFilter=NEAREST` + `mipmapMode=LINEAR` + `maxLod=VK_LOD_CLAMP_NONE` **utilise quand meme les mips** : les textures de police (`minecraft:default/0`, seuls les mips 0 sont ecrits par le jeu) et les sprites sans mips echantillonnaient des mips vides -> alpha 0 -> invisibles (blend `SRC_ALPHA`). `BlazeSampler` utilise desormais `maxLod = 0` par defaut (le jeu precise `maxLod` quand il veut les mips).
+- **Snapshot des uniforms** : les slices du ring `DynamicUniforms` du jeu peuvent etre reecrits avant l'execution du draw (le jeu recycle des que `GpuFence.awaitCompletion` repond) ; `BlazePass.setUniform` copie desormais les octets dans un buffer interne par frame (`VkBlazeEncoder.snapshotUniform`, 16 Mo, aligne 256) -> plus de matrices ecrasees.
+- **Architecture officielle du backend** : viewport positif standard, `frontFace = CLOCKWISE`, `presentFlipV = true` (flip Y au blit final), conforme au backend Vulkan officiel de Minecraft.
+- **Outils de diagnostic** : dump texture sensible (comptage exact, bbox, top couleurs, alpha0/alpha255), index `BY_LABEL` des textures, traces ciblees (descripteurs, binds, uploads).
+- **Verifie en direct** : le menu principal s'affiche avec le logo, les boutons et **le texte des boutons** (4832 px clairs dans la zone boutons contre 0 avant) ; 0 TDR.
+
+## 0.19.8 (intermediaire - orientation + fences)
+- `presentFlipV` par defaut `false` (le rendu etait deja a l'endroit avec le viewport negatif de l'epoque) ; `BlazeFence.awaitCompletion` force `vkDeviceWaitIdle` et retourne `true` (les ring buffers `DynamicUniforms` n'etaient jamais recycles -> 310k+ slices) ; retrait des tableaux `const` GLSL.
+- Note : l'architecture a ete basculee vers la convention officielle en 0.19.9 (viewport positif + flip final).
+
 ## 0.19.7 (Phase 2.1 - rendu du menu Blaze3D Vulkan operationnel)
 
 - **Cause racine de l'ecran noir : ordre des octets** : `ByteBuffer.duplicate()` (java.nio) remet l'ordre a BIG_ENDIAN (l'ordre n'est pas copie). Les buffers mappes (`BlazeBuffer.view`) exposes aux `MappedView` du jeu via `mapBuffer` ecrivaient donc les floats en gros-boutiste (`Std140Builder.putFloat`) : `DynamicTransforms`/`ModelViewMat` lues a l'envers par le GPU -> positions degeneres -> aucun triangle visible. `view.order(ByteOrder.nativeOrder())` sur `BlazeBuffer` **et sur le duplicate de `mapBuffer`** (plus `dumpUbo`).
