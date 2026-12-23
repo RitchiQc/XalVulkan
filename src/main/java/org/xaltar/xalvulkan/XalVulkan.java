@@ -72,6 +72,9 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile long nativeWindowStart;
     private static volatile long demoWindowStartNanos;
     private static volatile long demoWindowFrames;
+    private static volatile long nativeRetryAtNanos;
+    private static volatile int nativeRetryAttempts;
+    private static final int NATIVE_RETRY_LIMIT = 20;
     private static final int[] demoRecentPhases = new int[4];
     private static int demoPhaseCursor;
     private static final long DEMO_REPORT_NANOS = 2_000_000_000L;
@@ -166,6 +169,49 @@ public final class XalVulkan implements ClientModInitializer {
         nativeFrameBuffer = null;
         nativeFrameWidth = 0;
         nativeFrameHeight = 0;
+    }
+
+    /**
+     * Reprise paresseuse de la démo native : quand {@code vkCreateSwapchainKHR} a échoué au
+     * démarrage ({@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR} : plein écran exclusif OpenGL ou
+     * swapchain DXGI précédente encore attachée à la fenêtre), on retente une fois par seconde
+     * pendant 20 s en début de frame, sans bloquer le jeu plus d'une tentative courte.
+     */
+    private static void maybeRetryNativeSwapchain() {
+        if (!frameDemo() || !nativeRequested()) {
+            return;
+        }
+        if (nativePresenter != null || swapchain != null || surface == null || context == null) {
+            return;
+        }
+        if (nativeRetryAttempts >= NATIVE_RETRY_LIMIT) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (now < nativeRetryAtNanos) {
+            return;
+        }
+        nativeRetryAtNanos = now + 1_000_000_000L;
+        nativeRetryAttempts++;
+        try {
+            Swapchain created = Swapchain.create(context, surface, gameVsync);
+            swapchain = created;
+            LOG.info("Swapchain V2 (reprise " + nativeRetryAttempts + "/" + NATIVE_RETRY_LIMIT
+                    + ") : " + created.describe());
+            activeMode = MODE_FRAME;
+            frameStartNanos = System.nanoTime();
+            nativePresenter = createNativePresenter(context, created);
+            LOG.info("Natif (nativevk) : " + nativePresenter.describe());
+            LOG.info("Natif (nativevk) : boucle de présentation active (flipFrame intercepté, "
+                    + (nativeSourceGame()
+                    ? "frame du jeu lue en OpenGL puis blit Vulkan dans la même soumission)"
+                    : "damier 64x64 défilant)"));
+        } catch (Throwable error) {
+            if (nativeRetryAttempts == 1 || nativeRetryAttempts % 5 == 0) {
+                LOG.warn("Swapchain V2 (reprise " + nativeRetryAttempts + "/" + NATIVE_RETRY_LIMIT
+                        + ") : " + describe(error));
+            }
+        }
     }
 
     /** Lit la frame OpenGL courante dans le buffer hôte (anneau PBO, repli lecture synchrone). */
@@ -510,6 +556,7 @@ public final class XalVulkan implements ClientModInitializer {
      * frame a été présentée (le flip GL est alors annulé).
      */
     public static boolean presentFrame() {
+        maybeRetryNativeSwapchain();
         maybeResize();
         maybeToggleComposition();
         FrameCompositor compositor = frameCompositor;

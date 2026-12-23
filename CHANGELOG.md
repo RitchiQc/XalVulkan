@@ -1,4 +1,10 @@
 # Changelog
+## 0.15.18
+
+- **Reprise paresseuse de la démo native quand la fenêtre est occupée** : le log 0.15.17 montrait `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` toujours présent après les 6 essais (600 ms) — le jeu est passé en plein écran exclusif OpenGL avant notre création, la fenêtre restant détenue côté DXGI. `XalVulkan` retente désormais **une fois par seconde pendant 20 s** en début de frame (`maybeRetryNativeSwapchain`, appelée par `presentFrame`) : la démo démarre dès que la fenêtre se libère (retour fenêtré, fin de la bascule plein écran). Log : `Swapchain V2 (reprise N/20) : …` en cas de succès, avertissement aux essais 1, 5, 10, 15, 20 sinon.
+- Retry interne de `Swapchain.create` ramené à **2 essais × 50 ms** (100 ms max) pour ne pas figer la frame : la cadence longue est gérée par l'appelant.
+- Contexte : sur le même PC, la démo `native.source=game` en 0.15.15 atteignait 590–691 FPS (`frame 0,4–0,7 ms`) quand la fenêtre était en 1722×889, et le flip OpenGL natif de référence mesure 800–880 FPS (`1,13–1,40 ms/frame`).
+
 ## 0.15.17
 
 - **Reprise sur `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`** : `vkCreateSwapchainKHR` échouait au démarrage (`VkResult -1000000001`, fenêtre portant encore la swapchain DXGI d'une session précédente ou d'une recréation GL en cours — cf. `Previous session ended unexpectedly`) et la démo native était sautée pour toute la session. `Swapchain.create` réessaie désormais jusqu'à **6 fois à 100 ms** sur `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` et `VK_ERROR_SURFACE_LOST_KHR` (les autres erreurs échouent immédiatement).

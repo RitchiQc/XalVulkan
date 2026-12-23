@@ -363,15 +363,16 @@ public final class Swapchain implements AutoCloseable {
     }
 
     /**
-     * Création de la swapchain avec reprise sur les erreurs transitoires : la fenêtre peut
-     * encore porter la swapchain DXGI d'une session précédente ou d'une recréation GL en cours
-     * ({@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR}, {@code VK_ERROR_SURFACE_LOST_KHR}). Six essais
-     * espacés de 100 ms couvrent la fenêtre de transition.
+     * Création de la swapchain avec une courte reprise sur les erreurs transitoires : la
+     * fenêtre peut encore porter la swapchain DXGI d'une session précédente ou d'une recréation
+     * GL en cours ({@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR}, {@code VK_ERROR_SURFACE_LOST_KHR}).
+     * Deux essais espacés de 50 ms : au-delà, la reprise est orchestrée par l'appelant
+     * (cadence longue, hors chemin critique d'une frame).
      */
     private static int createSwapchain(
             VkDevice device, VkSwapchainCreateInfoKHR info, LongBuffer out) {
         int result = VK_SUCCESS;
-        for (int attempt = 0; attempt < 6; attempt++) {
+        for (int attempt = 0; attempt < 2; attempt++) {
             result = vkCreateSwapchainKHR(device, info, null, out);
             if (result == VK_SUCCESS) {
                 return result;
@@ -380,7 +381,7 @@ public final class Swapchain implements AutoCloseable {
                 return result;
             }
             try {
-                Thread.sleep(100L);
+                Thread.sleep(50L);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return result;
