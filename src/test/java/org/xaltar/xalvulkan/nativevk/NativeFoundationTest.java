@@ -82,6 +82,20 @@ class NativeFoundationTest {
     }
 
     @Test
+    void textured_quad_vertices_and_checker_pattern() {
+        assertEquals(96, NativeTexturedQuadPresenter.vertexBytes().length);
+        byte[] pixels = NativeTexturedQuadPresenter.patternPixels(16);
+        assertEquals(16 * 16 * 4, pixels.length);
+        assertEquals((byte) 139, pixels[0]);
+        assertEquals((byte) 92, pixels[1]);
+        assertEquals((byte) 246, pixels[2]);
+        assertEquals((byte) 255, pixels[3]);
+        int darkBlock = (0 * 16 + 8) * 4;
+        assertEquals((byte) 24, pixels[darkBlock]);
+        assertEquals((byte) 34, pixels[darkBlock + 2]);
+    }
+
+    @Test
     void descriptor_pool_sizes_follow_bindings() {
         List<NativeDescriptors.Binding> bindings = List.of(
                 new NativeDescriptors.Binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),

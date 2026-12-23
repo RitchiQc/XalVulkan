@@ -6,7 +6,7 @@ import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryStack;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.nativevk.NativePipelines;
-import org.xaltar.xalvulkan.nativevk.NativeTrianglePresenter;
+import org.xaltar.xalvulkan.nativevk.NativeTexturedQuadPresenter;
 import org.xaltar.xalvulkan.probe.ProbeReport;
 import org.xaltar.xalvulkan.probe.VulkanProbe;
 import org.xaltar.xalvulkan.vk.FrameCompositor;
@@ -38,7 +38,7 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile VkSurface surface;
     private static volatile Swapchain swapchain;
     private static volatile TriangleRenderer triangleRenderer;
-    private static volatile NativeTrianglePresenter nativePresenter;
+    private static volatile NativeTexturedQuadPresenter nativePresenter;
     private static volatile FrameCompositor frameCompositor;
     private static volatile long windowHandle;
     private static volatile String activeMode = "";
@@ -183,7 +183,7 @@ public final class XalVulkan implements ClientModInitializer {
                 activeMode = MODE_FRAME;
                 frameStartNanos = System.nanoTime();
                 if (nativeRequested()) {
-                    nativePresenter = NativeTrianglePresenter.create(context, swapchain);
+                    nativePresenter = NativeTexturedQuadPresenter.create(context, swapchain);
                     LOG.info("Natif (nativevk) : " + nativePresenter.describe());
                     LOG.info("Natif (nativevk) : boucle de présentation active (flipFrame intercepté)");
                 } else {
@@ -463,7 +463,7 @@ public final class XalVulkan implements ClientModInitializer {
         }
         TriangleRenderer renderer = triangleRenderer;
         if (renderer == null) {
-            NativeTrianglePresenter presenter = nativePresenter;
+            NativeTexturedQuadPresenter presenter = nativePresenter;
             if (presenter != null) {
                 try {
                     presenter.renderAndPresent();
@@ -559,7 +559,7 @@ public final class XalVulkan implements ClientModInitializer {
                 LOG.info("Rendu V3.2 : " + frameCompositor.describe());
             } else if (MODE_FRAME.equals(mode)) {
                 if (nativeRequested()) {
-                    nativePresenter = NativeTrianglePresenter.create(currentContext, swapchain);
+                    nativePresenter = NativeTexturedQuadPresenter.create(currentContext, swapchain);
                     LOG.info("Natif (nativevk) : " + nativePresenter.describe());
                 } else {
                     triangleRenderer = TriangleRenderer.create(currentContext, swapchain);

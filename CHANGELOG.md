@@ -1,4 +1,9 @@
 # Changelog
+## 0.15.5
+
+- **Phase 1 — quad texturé natif (`NativeTexturedQuadPresenter`)** : texture 64×64 générée (damier violet Xaltar/sombre), uploadée par staging (`vkCmdCopyBufferToImage`, transitions `UNDEFINED → TRANSFER_DST → SHADER_READ_ONLY`), sampler linéaire + set de descripteurs `COMBINED_IMAGE_SAMPLER` (`NativeDescriptors`), pipeline natif position+UV (`NativePipelines` + `VertexLayout`), `vkCmdDraw(6)` et présentation swapchain. Remplace le triangle comme démo `-Dxalvulkan.native=true -Dxalvulkan.frame=true` : valide en jeu buffer → texture → descripteurs → pipeline → render pass → submit → present.
+- Tests : `textured_quad_vertices_and_checker_pattern` (96 octets de sommets, damier 16×16).
+
 ## 0.15.4
 
 - **Phase 1 — descripteurs natifs (`NativeDescriptors`)** : layout de set (`Binding`, `createSetLayout`), pool dimensionné depuis les bindings (`poolSizes`, `createPool`), allocation (`allocateSets`), écriture `COMBINED_IMAGE_SAMPLER` (`writeImageSampler`). Tests `descriptor_pool_sizes_follow_bindings`.
