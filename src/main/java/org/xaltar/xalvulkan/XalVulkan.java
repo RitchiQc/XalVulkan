@@ -207,9 +207,14 @@ public final class XalVulkan implements ClientModInitializer {
                     ? "frame du jeu lue en OpenGL puis blit Vulkan dans la même soumission)"
                     : "damier 64x64 défilant)"));
         } catch (Throwable error) {
-            if (nativeRetryAttempts == 1 || nativeRetryAttempts % 5 == 0) {
+            if (nativeRetryAttempts == 1 || nativeRetryAttempts % 10 == 0) {
                 LOG.warn("Swapchain V2 (reprise " + nativeRetryAttempts + "/" + NATIVE_RETRY_LIMIT
                         + ") : " + describe(error));
+            }
+            if (nativeRetryAttempts >= NATIVE_RETRY_LIMIT) {
+                LOG.warn("Swapchain V2 : reprises épuisées (" + NATIVE_RETRY_LIMIT + " sur 20 s) —"
+                        + " fenêtre toujours détenue par le plein écran exclusif OpenGL ;"
+                        + " relancer le jeu en mode fenêtré pour activer la démo native");
             }
         }
     }
@@ -323,6 +328,12 @@ public final class XalVulkan implements ClientModInitializer {
             }
         } catch (Throwable error) {
             LOG.warn("Swapchain V2 indisponible : " + describe(error));
+            if (String.valueOf(error.getMessage()).contains("NATIVE_WINDOW_IN_USE")) {
+                LOG.warn("Swapchain V2 : la fenêtre est déjà détenue par une autre API"
+                        + " (plein écran exclusif OpenGL ou swapchain DXGI précédente) —"
+                        + " la démo native redémarre d'elle-même une fois la fenêtre libérée"
+                        + " (passer en mode fenêtré, Alt+Entrée, si le blocage persiste)");
+            }
         }
     }
 

@@ -1,4 +1,11 @@
 # Changelog
+## 0.15.19
+
+- **Diagnostic du blocage `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`** : le log 0.15.18 montre les **20 reprises sur 20 s toutes en échec**, même en jeu → la fenêtre n'est pas « occupée passagèrement » mais **détenue en permanence par le plein écran exclusif OpenGL** (Minecraft démarré en plein écran : le contexte GL possède le HWND, aucune swapchain DXGI n'est possible). Quand le jeu démarre en fenêtré (1722×889), la création réussit et la bascule plein écran ultérieure ne gêne plus.
+  - Message ajouté au démarrage : `Swapchain V2 : la fenêtre est déjà détenue par une autre API (plein écran exclusif OpenGL ou swapchain DXGI précédente) — la démo native redémarre d'elle-même une fois la fenêtre libérée (passer en mode fenêtré, Alt+Entrée, si le blocage persiste)`.
+  - Fin des reprises : `Swapchain V2 : reprises épuisées (20 sur 20 s) — … relancer le jeu en mode fenêtré pour activer la démo native`.
+  - Journal des reprises réduit aux essais 1 et 10 (au lieu de 1, 5, 10, 15, 20).
+
 ## 0.15.18
 
 - **Reprise paresseuse de la démo native quand la fenêtre est occupée** : le log 0.15.17 montrait `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` toujours présent après les 6 essais (600 ms) — le jeu est passé en plein écran exclusif OpenGL avant notre création, la fenêtre restant détenue côté DXGI. `XalVulkan` retente désormais **une fois par seconde pendant 20 s** en début de frame (`maybeRetryNativeSwapchain`, appelée par `presentFrame`) : la démo démarre dès que la fenêtre se libère (retour fenêtré, fin de la bascule plein écran). Log : `Swapchain V2 (reprise N/20) : …` en cas de succès, avertissement aux essais 1, 5, 10, 15, 20 sinon.
