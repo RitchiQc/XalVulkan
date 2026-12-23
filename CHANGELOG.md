@@ -1,4 +1,11 @@
 # Changelog
+## 0.15.16
+
+- **Blit natif sans copie intermédiaire (une seule copie de frame au lieu de deux)** : `NativeTexturedQuadPresenter.stagingView()` expose le staging **mappé en permanence** (mémoire hôte cohérente) ; la lecture OpenGL écrit directement dedans (`FrameCompositor.Readback` PBO ou repli `glReadPixels`) et `renderAndPresentStaged()` enchaîne barrières + `vkCmdCopyBufferToImage` + draw **sans recopier** la frame. Fini le buffer hôte `memAlloc` de 6 Mo et son `memcpy` par frame.
+  - écritures `byte[]`/`ByteBuffer` et `updateTexture` redirigées vers le mapping s'il existe (pas de double `vkMapMemory` sur la même plage, interdit par la spec) ; `vkUnmapMemory` dans `close()`.
+- **Log allégé en mode `game`** : plus de `phase`/`phases des 4 dernières frames` (démo damier uniquement) — `…, source frame du jeu` tout court.
+- Constat du test 0.15.15 (RTX 9070 XT, 1722×889) : **590–691 FPS** en jeu avec `acquire 0,04 ms`, `présent 0,06 ms`, `frame 0,4–0,7 ms` ; `VK_EXT_full_screen_exclusive` est **présent** sur ce pilote.
+
 ## 0.15.15
 
 - **Correctif orientation du blit natif (image du jeu à l'envers)** : en Vulkan, `NDC y = -1` est le **haut** de l'image (origine en haut à gauche). Les sommets du quad historiques (`v = 1` en haut) convenaient donc déjà à une source `glReadPixels` (lignes de bas en haut) ; le `VERTICES_FLIPPED` introduit en 0.15.14 inversait V pour rien et affichait la frame du jeu à l'envers. Le damier ne l'avait jamais révélé (motif symétrique verticalement).

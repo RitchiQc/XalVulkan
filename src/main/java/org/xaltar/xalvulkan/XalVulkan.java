@@ -4,7 +4,6 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.nativevk.NativePipelines;
 import org.xaltar.xalvulkan.nativevk.NativeTexturedQuadPresenter;
@@ -143,20 +142,15 @@ public final class XalVulkan implements ClientModInitializer {
             releaseNativeFrame();
             return NativeTexturedQuadPresenter.create(currentContext, currentSwapchain);
         }
-        allocateNativeFrame(currentSwapchain.width(), currentSwapchain.height());
-        return NativeTexturedQuadPresenter.createGameFrame(currentContext, currentSwapchain);
-    }
-
-    private static void allocateNativeFrame(int width, int height) {
+        NativeTexturedQuadPresenter presenter =
+                NativeTexturedQuadPresenter.createGameFrame(currentContext, currentSwapchain);
         releaseNativeFrame();
-        long size = (long) width * height * 4L;
-        if (size <= 0 || size > Integer.MAX_VALUE) {
-            throw new IllegalStateException("taille de frame native invalide : " + width + "x" + height);
-        }
-        nativeFrameBuffer = MemoryUtil.memAlloc((int) size);
-        nativeReadback = FrameCompositor.Readback.create(width, height);
-        nativeFrameWidth = width;
-        nativeFrameHeight = height;
+        // La lecture GL écrit directement dans le staging mappé du presenter : une seule copie.
+        nativeReadback = FrameCompositor.Readback.create(currentSwapchain.width(), currentSwapchain.height());
+        nativeFrameBuffer = presenter.stagingView();
+        nativeFrameWidth = currentSwapchain.width();
+        nativeFrameHeight = currentSwapchain.height();
+        return presenter;
     }
 
     private static void releaseNativeFrame() {
@@ -169,11 +163,7 @@ public final class XalVulkan implements ClientModInitializer {
                 // libération GL best-effort
             }
         }
-        ByteBuffer buffer = nativeFrameBuffer;
         nativeFrameBuffer = null;
-        if (buffer != null) {
-            MemoryUtil.memFree(buffer);
-        }
         nativeFrameWidth = 0;
         nativeFrameHeight = 0;
     }
@@ -553,7 +543,7 @@ public final class XalVulkan implements ClientModInitializer {
                     int phase = 0;
                     if (frameBuffer != null && nativeSourceGame()) {
                         readNativeFrame(frameBuffer, presenter.textureWidth(), presenter.textureHeight());
-                        presenter.renderAndPresent(frameBuffer);
+                        presenter.renderAndPresentStaged();
                     } else {
                         phase = NativeTexturedQuadPresenter.patternPhase(now - frameStartNanos);
                         demoRecentPhases[demoPhaseCursor++ & 3] = phase;
@@ -573,17 +563,20 @@ public final class XalVulkan implements ClientModInitializer {
                         double elapsed = (now - frameStartNanos) / 1_000_000_000.0;
                         LOG.info(String.format(java.util.Locale.ROOT,
                                 "Natif (nativevk) : %d frames, %d FPS, t=%.3f s,"
-                                        + " acquire %.2f ms, présent %.2f ms, frame %.2f ms,"
-                                        + " source %s, phase %d/%d, phases des 4 dernières frames %d,%d,%d,%d",
+                                        + " acquire %.2f ms, présent %.2f ms, frame %.2f ms, source %s%s",
                                 count, fps, elapsed,
                                 presenter.acquireNanos() / 1_000_000.0,
                                 presenter.presentNanos() / 1_000_000.0,
-                                presenter.frameNanos() / 1_000_000.0, presenter.source(), phase,
-                                NativeTexturedQuadPresenter.PATTERN_PHASES,
-                                demoRecentPhases[demoPhaseCursor & 3],
-                                demoRecentPhases[(demoPhaseCursor + 1) & 3],
-                                demoRecentPhases[(demoPhaseCursor + 2) & 3],
-                                demoRecentPhases[(demoPhaseCursor + 3) & 3]));
+                                presenter.frameNanos() / 1_000_000.0, presenter.source(),
+                                nativeSourceGame()
+                                        ? ""
+                                        : String.format(java.util.Locale.ROOT,
+                                        ", phase %d/%d, phases des 4 dernières frames %d,%d,%d,%d",
+                                        phase, NativeTexturedQuadPresenter.PATTERN_PHASES,
+                                        demoRecentPhases[demoPhaseCursor & 3],
+                                        demoRecentPhases[(demoPhaseCursor + 1) & 3],
+                                        demoRecentPhases[(demoPhaseCursor + 2) & 3],
+                                        demoRecentPhases[(demoPhaseCursor + 3) & 3])));
                         demoWindowStartNanos = now;
                         demoWindowFrames = 0;
                     }

@@ -2,6 +2,7 @@ package org.xaltar.xalvulkan.nativevk;
 
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkAttachmentDescription;
 import org.lwjgl.vulkan.VkAttachmentReference;
 import org.lwjgl.vulkan.VkBufferImageCopy;
@@ -122,6 +123,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     private volatile long presentNanos;
     private volatile long acquireNanos;
     private volatile long frameNanos;
+    private volatile ByteBuffer stagingMapping;
     private boolean closed;
 
     private NativeTexturedQuadPresenter(
@@ -357,7 +359,13 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         if (rgba == null || rgba.length != expected) {
             throw new IllegalArgumentException("texture attendue : " + expected + " octets");
         }
-        staging.write(context.device(), rgba);
+        ByteBuffer mapping = stagingMapping;
+        if (mapping != null) {
+            mapping.clear();
+            mapping.put(rgba);
+        } else {
+            staging.write(context.device(), rgba);
+        }
         uploadTexture(context, texture, staging, textureWidth, textureHeight);
     }
 
@@ -497,7 +505,35 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
 
     /** Rend le quad texturé dans l'image de swapchain acquise puis la présente. */
     public void renderAndPresent() {
-        present(null, null);
+        present(null, null, false);
+    }
+
+    /**
+     * Présente en réutilisant le contenu déjà écrit dans le staging mappé
+     * ({@link #stagingView()}) : zéro copie CPU supplémentaire (lecture GL → mémoire Vulkan).
+     */
+    public void renderAndPresentStaged() {
+        present(null, null, true);
+    }
+
+    /**
+     * Vue directe sur le staging mappé en permanence (mémoire hôte cohérente) : la lecture
+     * OpenGL écrit dedans et {@link #renderAndPresentStaged()} l'envoie au GPU — une seule
+     * copie de la frame au lieu de deux.
+     */
+    public ByteBuffer stagingView() {
+        ByteBuffer mapping = stagingMapping;
+        if (mapping == null) {
+            long size = (long) textureWidth * textureHeight * 4L;
+            try (MemoryStack stack = stackPush()) {
+                PointerBuffer pointer = stack.mallocPointer(1);
+                check(vkMapMemory(context.device(), staging.memory(), 0, size, 0, pointer),
+                        "vkMapMemory (staging natif)");
+                mapping = MemoryUtil.memByteBuffer(pointer.get(0), (int) size);
+                stagingMapping = mapping;
+            }
+        }
+        return mapping;
     }
 
     /**
@@ -509,7 +545,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         if (rgba != null && rgba.length != expected) {
             throw new IllegalArgumentException("texture attendue : " + expected + " octets");
         }
-        present(rgba, null);
+        present(rgba, null, false);
     }
 
     /** Variante buffer direct (frame du jeu lue par {@code glReadPixels}) : aucune copie Java. */
@@ -518,24 +554,34 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         if (rgba != null && rgba.remaining() != expected) {
             throw new IllegalArgumentException("texture attendue : " + expected + " octets");
         }
-        present(null, rgba);
+        present(null, rgba, false);
     }
 
-    private void present(byte[] bytes, ByteBuffer direct) {
+    private void present(byte[] bytes, ByteBuffer direct, boolean staged) {
         long frameBegin = System.nanoTime();
         VkDevice device = context.device();
         VkQueue queue = context.graphicsQueue();
         VkCommandBuffer commandBuffer = context.commandBuffer();
-        boolean upload = bytes != null || direct != null;
+        boolean upload = bytes != null || direct != null || staged;
         try (MemoryStack stack = stackPush()) {
             // Attente de la soumission précédente (pas de la présentation) : libère le command
             // buffer, le staging et les sémaphores avant de réécrire la texture.
             check(vkWaitForFences(device, swapchain.fence(), true, NO_TIMEOUT), "vkWaitForFences");
             check(vkResetFences(device, swapchain.fence()), "vkResetFences");
             if (bytes != null) {
-                staging.write(device, bytes);
+                if (stagingMapping != null) {
+                    stagingMapping.clear();
+                    stagingMapping.put(bytes);
+                } else {
+                    staging.write(device, bytes);
+                }
             } else if (direct != null) {
-                staging.write(device, direct);
+                if (stagingMapping != null) {
+                    stagingMapping.clear();
+                    stagingMapping.put(direct);
+                } else {
+                    staging.write(device, direct);
+                }
             }
             IntBuffer imageIndex = stack.mallocInt(1);
             long acquireStart = System.nanoTime();
@@ -697,6 +743,10 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         vkDestroySampler(device, sampler, null);
         for (long semaphore : presentDone) {
             vkDestroySemaphore(device, semaphore, null);
+        }
+        if (stagingMapping != null) {
+            stagingMapping = null;
+            vkUnmapMemory(device, staging.memory());
         }
         staging.close(device);
         texture.close(device);
