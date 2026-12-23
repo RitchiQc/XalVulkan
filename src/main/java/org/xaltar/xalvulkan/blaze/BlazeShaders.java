@@ -18,6 +18,7 @@ final class BlazeShaders {
             "(?s)(?:layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+(\\w+)(\\s*\\{.*?\\}\\s*(\\w*)\\s*;)");
     private static final Pattern SIMPLE = Pattern.compile(
             "(?m)^([ \\t]*)uniform\\s+(\\w+)\\s+(\\w+)\\s*;");
+    private static final Pattern GL_POSITION = Pattern.compile("(?s)(gl_Position\\s*=)(.*?);");
 
     private BlazeShaders() {
     }
@@ -64,6 +65,10 @@ final class BlazeShaders {
         if (bindings != null && !bindings.isEmpty()) {
             out = rewriteBlocks(out, bindings);
             out = rewriteSimple(out, bindings);
+        }
+        if (vertex && BlazeFeatures.zRemap) {
+            out = GL_POSITION.matcher(out).replaceAll(
+                    "$1$2; gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5;");
         }
         return out;
     }

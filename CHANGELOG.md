@@ -1,4 +1,8 @@
 # Changelog
+## 0.18.1 (Phase 2.1 — correctif profondeur)
+
+- **Remap Z OpenGL → Vulkan** : les shaders de sommets reçoivent gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5 (les projections Blaze3D sont en [-1, 1], Vulkan clippe en [0, 1]) — désactivable via -Dxalvulkan.blaze.zremap=false. Test BlazeShadersTest (5 tests).
+
 ## 0.18.0 (Phase 2.1 — encodeur Vulkan complet et présentation)
 
 - **CommandEncoder Vulkan complet** : un command buffer primaire par frame, pool de descripteurs réinitialisé par frame, suivi des layouts par image, cache des render passes / framebuffers / sets, clear*, writeToBuffer, mapBuffer, copyToBuffer, writeToTexture (NativeImage + ByteBuffer, conversion RGBA8/RED8) avec staging et **génération de mipmaps**, copyTextureToBuffer (captures), copyTextureToTexture, fences, requêtes timer (stub).
