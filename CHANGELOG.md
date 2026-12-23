@@ -1,4 +1,14 @@
 # Changelog
+## 0.15.14
+
+- **Phase 1 — blit dynamique natif de la frame du jeu (`-Dxalvulkan.native.source=game`)** : le presenter natif n'affiche plus le damier mais la **vraie frame Minecraft**, en pleine résolution.
+  - `NativeTexturedQuadPresenter.createGameFrame` : texture `largeur×hauteur` de la swapchain, UV **inversés** (`vertexBytes(true)` — `glReadPixels` rend les lignes de bas en haut), staging et image dimensionnés dynamiquement (`copyRegion(stack, w, h)`).
+  - `renderAndPresent(ByteBuffer)` : upload direct depuis le buffer hôte de la frame (aucune copie Java supplémentaire) ; `NativeResources.Buffer.write(VkDevice, ByteBuffer)` mappe et copie via `memCopy`.
+  - `XalVulkan` : buffer direct (`MemoryUtil.memAlloc`) + anneau PBO (`FrameCompositor.Readback.create`) recréés au redimensionnement, libérés à la fermeture ; lecture PBO avec repli `glReadPixels` synchrone (`FrameCompositor.readFrame`).
+  - Log : `quad texturé 1722x889 (frame du jeu), …` et dans la cadence `source frame du jeu`.
+- **Réutilisation GL** : `FrameCompositor.Readback`, `FrameCompositor.PackState` (publics) et `FrameCompositor.readFrame(destination, w, h)` factorisent la lecture d'image OpenGL (état pack sauvegardé/restauré) pour le compositeur et le presenter natif.
+- Tests : `flipped_quad_vertices_invert_v` (UV inversés, positions/UV U inchangés).
+
 ## 0.15.13
 
 - **Correctif CI (0.15.12 n'a pas été publiée)** : le test `glsl_compilation_is_cached_by_source` appelait shaderc ; les natives `lwjgl-shaderc` du projet sont Windows-only, d'où un `UnsatisfiedLinkError` sur le runner Linux. Le cache est maintenant testé sans natives : `GlslToSpirv.memoize(clé, supplier)` et `GlslToSpirv.cacheKey(nom, vertex, source)` (compteur d'appels, copies défensives, échec de compilation non mis en cache).

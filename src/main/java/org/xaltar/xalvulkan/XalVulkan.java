@@ -4,6 +4,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.nativevk.NativePipelines;
 import org.xaltar.xalvulkan.nativevk.NativeTexturedQuadPresenter;
@@ -16,6 +17,7 @@ import org.xaltar.xalvulkan.vk.VkSurface;
 import org.xaltar.xalvulkan.vk.VulkanContext;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +41,10 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile Swapchain swapchain;
     private static volatile TriangleRenderer triangleRenderer;
     private static volatile NativeTexturedQuadPresenter nativePresenter;
+    private static volatile FrameCompositor.Readback nativeReadback;
+    private static volatile ByteBuffer nativeFrameBuffer;
+    private static volatile int nativeFrameWidth;
+    private static volatile int nativeFrameHeight;
     private static volatile FrameCompositor frameCompositor;
     private static volatile long windowHandle;
     private static volatile String activeMode = "";
@@ -118,6 +124,71 @@ public final class XalVulkan implements ClientModInitializer {
         return flag("xalvulkan.native", "XALVULKAN_NATIVE");
     }
 
+    /**
+     * Source de la démo native : {@code damier} (défaut, 64×64 animé) ou {@code game}
+     * ({@code -Dxalvulkan.native.source=game} : frame du jeu lue en OpenGL et blitée en Vulkan).
+     */
+    private static boolean nativeSourceGame() {
+        String value = System.getProperty("xalvulkan.native.source");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_NATIVE_SOURCE");
+        }
+        return value != null && value.trim().equalsIgnoreCase("game");
+    }
+
+    /** Crée le presenter natif adapté à la source (damier ou frame du jeu) et ses ressources hôte. */
+    private static NativeTexturedQuadPresenter createNativePresenter(
+            VulkanContext currentContext, Swapchain currentSwapchain) {
+        if (!nativeSourceGame()) {
+            releaseNativeFrame();
+            return NativeTexturedQuadPresenter.create(currentContext, currentSwapchain);
+        }
+        allocateNativeFrame(currentSwapchain.width(), currentSwapchain.height());
+        return NativeTexturedQuadPresenter.createGameFrame(currentContext, currentSwapchain);
+    }
+
+    private static void allocateNativeFrame(int width, int height) {
+        releaseNativeFrame();
+        long size = (long) width * height * 4L;
+        if (size <= 0 || size > Integer.MAX_VALUE) {
+            throw new IllegalStateException("taille de frame native invalide : " + width + "x" + height);
+        }
+        nativeFrameBuffer = MemoryUtil.memAlloc((int) size);
+        nativeReadback = FrameCompositor.Readback.create(width, height);
+        nativeFrameWidth = width;
+        nativeFrameHeight = height;
+    }
+
+    private static void releaseNativeFrame() {
+        FrameCompositor.Readback readback = nativeReadback;
+        nativeReadback = null;
+        if (readback != null) {
+            try {
+                readback.close();
+            } catch (Throwable ignored) {
+                // libération GL best-effort
+            }
+        }
+        ByteBuffer buffer = nativeFrameBuffer;
+        nativeFrameBuffer = null;
+        if (buffer != null) {
+            MemoryUtil.memFree(buffer);
+        }
+        nativeFrameWidth = 0;
+        nativeFrameHeight = 0;
+    }
+
+    /** Lit la frame OpenGL courante dans le buffer hôte (anneau PBO, repli lecture synchrone). */
+    private static void readNativeFrame(ByteBuffer destination, int width, int height) {
+        destination.clear();
+        FrameCompositor.Readback readback = nativeReadback;
+        if (readback == null || !readback.read(destination, width, height)) {
+            destination.clear();
+            FrameCompositor.readFrame(destination, width, height);
+        }
+        destination.clear();
+    }
+
     /** Test de fumée du backend natif (Phase 0–1) : pipeline Vulkan compilé puis détruit. */
     private static String nativeSmokeTest() {
         VulkanContext current = context;
@@ -188,12 +259,14 @@ public final class XalVulkan implements ClientModInitializer {
                 activeMode = MODE_FRAME;
                 frameStartNanos = System.nanoTime();
                 if (nativeRequested()) {
-                    nativePresenter = NativeTexturedQuadPresenter.create(context, swapchain);
+                    nativePresenter = createNativePresenter(context, swapchain);
                     LOG.info("Natif (nativevk) : " + nativePresenter.describe());
                     LOG.info("Natif (nativevk) : boucle de présentation active (flipFrame intercepté,"
-                            + " damier 64x64 défilant "
+                            + (nativeSourceGame()
+                            ? " frame du jeu lue en OpenGL puis blit Vulkan dans la même soumission)"
+                            : " damier 64x64 défilant "
                             + NativeTexturedQuadPresenter.PATTERN_PIXELS_PER_SECOND
-                            + " px/s via staging → image dans la même soumission)");
+                            + " px/s via staging → image dans la même soumission)"));
                 } else {
                     triangleRenderer = TriangleRenderer.create(context, swapchain);
                     LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
@@ -476,9 +549,16 @@ public final class XalVulkan implements ClientModInitializer {
                 try {
                     long count = ++frameCount;
                     long now = System.nanoTime();
-                    int phase = NativeTexturedQuadPresenter.patternPhase(now - frameStartNanos);
-                    demoRecentPhases[demoPhaseCursor++ & 3] = phase;
-                    presenter.renderAndPresent(NativeTexturedQuadPresenter.patternForPhase(phase));
+                    ByteBuffer frameBuffer = nativeFrameBuffer;
+                    int phase = 0;
+                    if (frameBuffer != null && nativeSourceGame()) {
+                        readNativeFrame(frameBuffer, presenter.textureWidth(), presenter.textureHeight());
+                        presenter.renderAndPresent(frameBuffer);
+                    } else {
+                        phase = NativeTexturedQuadPresenter.patternPhase(now - frameStartNanos);
+                        demoRecentPhases[demoPhaseCursor++ & 3] = phase;
+                        presenter.renderAndPresent(NativeTexturedQuadPresenter.patternForPhase(phase));
+                    }
                     if (count == 1L) {
                         LOG.info("Natif (nativevk) : première frame présentée (phase " + phase + "/"
                                 + NativeTexturedQuadPresenter.PATTERN_PHASES + ")");
@@ -494,11 +574,11 @@ public final class XalVulkan implements ClientModInitializer {
                         LOG.info(String.format(java.util.Locale.ROOT,
                                 "Natif (nativevk) : %d frames, %d FPS, t=%.3f s,"
                                         + " acquire %.2f ms, présent %.2f ms, frame %.2f ms,"
-                                        + " phase %d/%d, phases des 4 dernières frames %d,%d,%d,%d",
+                                        + " source %s, phase %d/%d, phases des 4 dernières frames %d,%d,%d,%d",
                                 count, fps, elapsed,
                                 presenter.acquireNanos() / 1_000_000.0,
                                 presenter.presentNanos() / 1_000_000.0,
-                                presenter.frameNanos() / 1_000_000.0, phase,
+                                presenter.frameNanos() / 1_000_000.0, presenter.source(), phase,
                                 NativeTexturedQuadPresenter.PATTERN_PHASES,
                                 demoRecentPhases[demoPhaseCursor & 3],
                                 demoRecentPhases[(demoPhaseCursor + 1) & 3],
@@ -583,6 +663,7 @@ public final class XalVulkan implements ClientModInitializer {
                 nativePresenter.close();
                 nativePresenter = null;
             }
+            releaseNativeFrame();
             if (swapchain != null) {
                 swapchain.close();
                 swapchain = null;
@@ -595,7 +676,7 @@ public final class XalVulkan implements ClientModInitializer {
                 LOG.info("Rendu V3.2 : " + frameCompositor.describe());
             } else if (MODE_FRAME.equals(mode)) {
                 if (nativeRequested()) {
-                    nativePresenter = NativeTexturedQuadPresenter.create(currentContext, swapchain);
+                    nativePresenter = createNativePresenter(currentContext, swapchain);
                     LOG.info("Natif (nativevk) : " + nativePresenter.describe());
                 } else {
                     triangleRenderer = TriangleRenderer.create(currentContext, swapchain);

@@ -716,7 +716,7 @@ public final class FrameCompositor implements AutoCloseable {
      * État OpenGL de lecture (pack) sauvegardé puis restauré autour du readback :
      * d'autres mods (Sodium, Nvidium…) partagent ce contexte.
      */
-    private record PackState(
+    public record PackState(
             int packBuffer,
             int readBuffer,
             int framebuffer,
@@ -725,7 +725,7 @@ public final class FrameCompositor implements AutoCloseable {
             int skipPixels,
             int alignment,
             boolean swapBytes) {
-        static PackState capture() {
+        public static PackState capture() {
             return new PackState(
                     GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING),
                     GL11.glGetInteger(GL11.GL_READ_BUFFER),
@@ -738,7 +738,7 @@ public final class FrameCompositor implements AutoCloseable {
         }
 
         /** Pack propre : lignes compactes RGBA et lecture du bon tampon (FBO ou back buffer). */
-        void applyClean() {
+        public void applyClean() {
             GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, 0);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS, 0);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS, 0);
@@ -747,7 +747,7 @@ public final class FrameCompositor implements AutoCloseable {
             GL11.glReadBuffer(framebuffer == 0 ? GL11.GL_BACK : GL30.GL_COLOR_ATTACHMENT0);
         }
 
-        void restore() {
+        public void restore() {
             GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, rowLength);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS, skipRows);
             GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS, skipPixels);
@@ -763,15 +763,23 @@ public final class FrameCompositor implements AutoCloseable {
      * défaut, avec état GL propre et restauré (un autre mod ou une autre passe peut
      * avoir laissé GL_PACK_ROW_LENGTH ou un PBO lié).
      */
-    private void readSync(ByteBuffer destination) {
+    /**
+     * Lecture synchrone de la frame OpenGL dans un buffer hôte (état GL pack sauvegardé/restauré).
+     * Réutilisée par le presenter natif ({@code nativevk}) pour bliter la frame du jeu.
+     */
+    public static void readFrame(ByteBuffer destination, int width, int height) {
         PackState state = PackState.capture();
         try {
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
             state.applyClean();
-            GL11.glReadPixels(0, 0, renderWidth, renderHeight, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, destination);
+            GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, destination);
         } finally {
             state.restore();
         }
+    }
+
+    private void readSync(ByteBuffer destination) {
+        readFrame(destination, renderWidth, renderHeight);
     }
 
     /** Lecture PBO asynchrone (active par défaut, voir {@link Readback}). */
@@ -785,7 +793,7 @@ public final class FrameCompositor implements AutoCloseable {
      * une lecture synchrone qui coûte un flush complet à haut FPS. Jamais de mappage
      * partiel : l'état GL de pack est sauvegardé/restauré.
      */
-    private static final class Readback implements AutoCloseable {
+    public static final class Readback implements AutoCloseable {
         private static final int COUNT = 3;
         private static final long FENCE_WAIT_NS = 2_000_000L;
         private final int[] buffers = new int[COUNT];
@@ -796,7 +804,7 @@ public final class FrameCompositor implements AutoCloseable {
         private boolean available;
 
         /** Active par défaut ; {@code false}, {@code 0}, {@code off} ou {@code no} désactivent. */
-        static boolean enabled() {
+        public static boolean enabled() {
             String value = System.getProperty("xalvulkan.pbo");
             if (value == null) {
                 value = System.getenv("XALVULKAN_PBO");
@@ -809,7 +817,7 @@ public final class FrameCompositor implements AutoCloseable {
                     || normalized.equals("off") || normalized.equals("no"));
         }
 
-        static Readback create(int width, int height) {
+        public static Readback create(int width, int height) {
             Readback readback = new Readback();
             readback.size = (long) width * height * BYTES_PER_PIXEL;
             if (!enabled() || readback.size <= 0) {
@@ -838,7 +846,7 @@ public final class FrameCompositor implements AutoCloseable {
         }
 
         /** Renvoie vrai quand une frame précédente a été copiée dans {@code destination}. */
-        boolean read(ByteBuffer destination, int width, int height) {
+        public boolean read(ByteBuffer destination, int width, int height) {
             if (!available) {
                 return false;
             }

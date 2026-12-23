@@ -59,6 +59,24 @@ public final class NativeResources {
             }
         }
 
+        /** Écrit un buffer direct (ex. frame du jeu lue par {@code glReadPixels}) sans copie intermédiaire. */
+        public void write(VkDevice device, ByteBuffer data) {
+            int length = data.remaining();
+            if (length > size) {
+                throw new IllegalArgumentException("données plus grandes que le buffer (" + length + " > " + size + ")");
+            }
+            try (MemoryStack stack = stackPush()) {
+                PointerBuffer pointer = stack.mallocPointer(1);
+                check(vkMapMemory(device, memory, 0, length, 0, pointer), "vkMapMemory (natif)");
+                try {
+                    long target = pointer.get(0);
+                    MemoryUtil.memCopy(MemoryUtil.memAddress(data, data.position()), target, length);
+                } finally {
+                    vkUnmapMemory(device, memory);
+                }
+            }
+        }
+
         public void close(VkDevice device) {
             if (handle != VK_NULL_HANDLE) {
                 vkDestroyBuffer(device, handle, null);
