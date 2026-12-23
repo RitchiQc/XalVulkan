@@ -90,7 +90,8 @@ final class VkBlazeDevice implements GpuDevice {
     public GpuTexture createTexture(String label, int usage, TextureFormat format,
             int width, int height, int depthOrLayers, int mipLevels) {
         int index = textureCount++;
-        if (index < 3 || index % 256 == 0) {
+        Blaze.step("texture #" + (index + 1) + " " + label + " " + width + "x" + height);
+        if (index < 60 || index % 50 == 0) {
             LOG.info("Blaze3D Vulkan : texture #" + (index + 1) + " " + label + " " + width + "x" + height
                     + " " + format + " mips " + mipLevels + " usage " + usage);
         }
@@ -113,6 +114,7 @@ final class VkBlazeDevice implements GpuDevice {
             blaze = (BlazeTextures.BlazeTexture) createTexture("blaze fallback",
                     GpuTexture.USAGE_TEXTURE_BINDING, TextureFormat.RGBA8, 1, 1, 1, 1);
         }
+        Blaze.step("vue " + blaze.getLabel() + " mip " + baseMip + "+" + mipLevels);
         return new BlazeTextures.BlazeTextureView(context, blaze, baseMip, mipLevels);
     }
 

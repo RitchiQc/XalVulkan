@@ -34,6 +34,17 @@ public final class Blaze {
     private static boolean failed;
     private static boolean presented;
     private static boolean resizePending;
+    private static volatile String lastStep = "demarrage";
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("[XalVulkan] Blaze3D derniere etape avant arret : " + lastStep);
+        }, "xalvulkan-blaze-trace"));
+    }
+
+    static void step(String value) {
+        lastStep = value;
+    }
 
     private Blaze() {
     }

@@ -16,6 +16,10 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Buffers, fences et allocation mémoire du backend Blaze3D Vulkan. */
 final class BlazeResources {
+    private static final org.xaltar.xallib.log.XalLog LOG =
+            org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
+    private static int bufferCount;
+
     private BlazeResources() {
     }
 
@@ -46,6 +50,11 @@ final class BlazeResources {
 
         BlazeBuffer(VulkanContext context, int usage, long size, ByteBuffer upload) {
             super(usage, size);
+            int index = ++bufferCount;
+            Blaze.step("buffer #" + index + " " + size + " octets usage " + usage);
+            if (index <= 40 || index % 100 == 0) {
+                LOG.info("Blaze3D Vulkan : buffer #" + index + " " + size + " octets usage " + usage);
+            }
             VkDevice device = context.device();
             long bytes = Math.max(1L, size);
             try (MemoryStack stack = stackPush()) {

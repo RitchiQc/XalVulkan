@@ -1,4 +1,8 @@
 # Changelog
+## 0.19.4 (Phase 2.1 - traces denses + derniere etape)
+
+- Traces denses : chaque texture (label, taille, format, mips, usage) jusqu'a 60 puis 1 sur 50, chaque vue, chaque buffer, chaque upload (taille, mip, cible, bpp).
+- Crochet d'arret : imprime `[XalVulkan] Blaze3D derniere etape avant arret : ...` sur la sortie standard pour connaitre la derniere operation en cas de sortie brutale sans `hs_err`.
 ## 0.19.3 (Phase 2.1 - suppression des mipmaps auto + traces upload)
 
 - **Mipmaps automatiques supprimes** : vanilla n'appelle jamais `glGenerateMipmap` (verifie dans `GlCommandEncoder`) et upload chaque niveau elle-meme (`TextureAtlas` boucle sur `uploadFirstFrame(texture, mip)`). La generation par `vkCmdBlitImage` au premier sprite etait inutile et provoquait un crash natif pendant le chargement des ressources.

@@ -665,7 +665,12 @@ final class VkBlazeEncoder implements CommandEncoder {
     private void upload(BlazeTextures.BlazeTexture texture, int mip, int layer, int x, int y, int width,
             int height, ByteBuffer pixels) {
         boolean trace = traceUploads++ < 3;
+        Blaze.step("upload " + width + "x" + height + " mip " + mip + " -> " + texture.getLabel());
         int bpp = texture.getFormat().pixelSize();
+        if (uploadCount <= 60 || uploadCount % 100 == 0) {
+            LOG.info("Blaze3D Vulkan : upload " + width + "x" + height + " mip " + mip + " -> "
+                    + texture.getLabel() + " (bpp " + bpp + ")");
+        }
         if (trace) {
             LOG.info("Blaze3D Vulkan : [1/6] staging " + width + "x" + height + " bpp " + bpp
                     + " mips " + texture.getMipLevels());
