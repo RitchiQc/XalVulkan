@@ -1,4 +1,9 @@
 # Changelog
+## 0.16.0 (Phase 2 — socle, en cours)
+
+- **Phase 2.0 (partiel) — tables de conversion Blaze3D → Vulkan** : package org.xaltar.xalvulkan.blaze, BlazeState (formats texture, usages images/buffers, profondeur, cull/polygon/index/topologie, samplers). Tables sans type Minecraft -> compilent 1.21.11 et 26.1 ; BlazeStateTest 3 tests.
+- **Reste a ecrire pour la Phase 2 complete** : VkBlazeDevice (GpuDevice), VkBlazeEncoder (CommandEncoder + RenderPass + presentTexture), uploads/copies, MDI terrain, bascule a chaud Iris (-Dxalvulkan.blaze). Signatures verifiees dans le jar 1.21.11 (GpuDevice 20 methodes, CommandEncoder 20, RenderPass 13, RenderPipeline complet). Aucun changement en jeu dans cette version.
+
 ## 0.15.21
 
 - **Hook de présentation allégé (aucun changement visuel)** :
