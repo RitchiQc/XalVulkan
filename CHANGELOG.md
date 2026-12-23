@@ -1,4 +1,9 @@
 # Changelog
+## 0.15.10
+
+- **Cadence de la démo loguée toutes les 2 s (et non plus toutes les 300 frames)** : une session courte ne produisait aucune ligne. Format : `Natif (nativevk) : 412 frames, 58 FPS, t=6.94 s, présent 15.92 ms (dernière frame), phase 11/16` — `t` est le temps écoulé depuis le démarrage de la démo, `phase` la phase courante du damier.
+- **Instrumentation `NativeTexturedQuadPresenter.presentNanos()`** : durée du `vkQueuePresentKHR` de la dernière frame. ~16,7 ms = plafond d'affichage (DXGI fenêtré) ; quelques µs = limite CPU/GPU côté XalVulkan.
+
 ## 0.15.9
 
 - **Log de cadence lisible (fin de l'ambiguïté sur la phase)** : la ligne des 300 frames inclut le temps écoulé — `Natif (nativevk) : 600 frames présentées, 60 FPS, t=10.02 s (texture 64x64 ré-uploadée par frame, phase 7/16)`. À exactement 60 FPS, 300 frames = 5,000 s, soit 10 périodes pleines du damier (16 px / 32 px/s = 0,5 s) : la phase loguée retombait toujours sur la même valeur alors que le défilement tournait.

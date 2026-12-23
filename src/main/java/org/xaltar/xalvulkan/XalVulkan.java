@@ -65,6 +65,9 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile Path irisConfigFile;
     private static volatile long nativeFrames;
     private static volatile long nativeWindowStart;
+    private static volatile long demoWindowStartNanos;
+    private static volatile long demoWindowFrames;
+    private static final long DEMO_REPORT_NANOS = 2_000_000_000L;
 
     @Override
     public void onInitializeClient() {
@@ -477,17 +480,21 @@ public final class XalVulkan implements ClientModInitializer {
                         LOG.info("Natif (nativevk) : première frame présentée (phase " + phase + "/"
                                 + NativeTexturedQuadPresenter.PATTERN_PHASES + ")");
                     }
-                    if (count % 300 == 1) {
-                        fpsWindowStart = now;
-                    } else if (count % 300 == 0) {
-                        double seconds = (now - fpsWindowStart) / 1_000_000_000.0;
-                        long fps = seconds > 0 ? Math.round(300 / seconds) : 0;
+                    if (demoWindowStartNanos == 0L) {
+                        demoWindowStartNanos = now;
+                    }
+                    demoWindowFrames++;
+                    if (now - demoWindowStartNanos >= DEMO_REPORT_NANOS) {
+                        double window = (now - demoWindowStartNanos) / 1_000_000_000.0;
+                        long fps = window > 0 ? Math.round(demoWindowFrames / window) : 0;
                         double elapsed = (now - frameStartNanos) / 1_000_000_000.0;
                         LOG.info(String.format(java.util.Locale.ROOT,
-                                "Natif (nativevk) : %d frames présentées, %d FPS, t=%.2f s"
-                                        + " (texture 64x64 ré-uploadée par frame, phase %d/%d)",
-                                count, fps, elapsed, phase,
+                                "Natif (nativevk) : %d frames, %d FPS, t=%.2f s,"
+                                        + " présent %.2f ms (dernière frame), phase %d/%d",
+                                count, fps, elapsed, presenter.presentNanos() / 1_000_000.0, phase,
                                 NativeTexturedQuadPresenter.PATTERN_PHASES));
+                        demoWindowStartNanos = now;
+                        demoWindowFrames = 0;
                     }
                     return true;
                 } catch (Throwable error) {

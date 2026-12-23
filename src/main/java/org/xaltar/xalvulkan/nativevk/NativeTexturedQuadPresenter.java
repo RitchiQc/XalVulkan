@@ -102,6 +102,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     private final NativeResources.Buffer staging;
     private final long sampler;
     private final long[] presentDone;
+    private volatile long presentNanos;
     private boolean closed;
 
     private NativeTexturedQuadPresenter(
@@ -550,7 +551,9 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
                     .swapchainCount(1)
                     .pSwapchains(stack.longs(swapchain.handle()))
                     .pImageIndices(stack.ints(index));
+            long presentStart = System.nanoTime();
             int presented = vkQueuePresentKHR(queue, present);
+            presentNanos = System.nanoTime() - presentStart;
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
                 throw new IllegalStateException("vkQueuePresentKHR a échoué (VkResult " + presented + ")");
             }
@@ -568,6 +571,11 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             semaphores[index] = out.get(0);
         }
         return semaphores;
+    }
+
+    /** Durée du dernier {@code vkQueuePresentKHR} : révèle un plafond d'affichage (≈ 16,7 ms). */
+    public long presentNanos() {
+        return presentNanos;
     }
 
     public String describe() {
