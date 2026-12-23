@@ -1,4 +1,11 @@
 # Changelog
+## 0.15.15
+
+- **Correctif orientation du blit natif (image du jeu à l'envers)** : en Vulkan, `NDC y = -1` est le **haut** de l'image (origine en haut à gauche). Les sommets du quad historiques (`v = 1` en haut) convenaient donc déjà à une source `glReadPixels` (lignes de bas en haut) ; le `VERTICES_FLIPPED` introduit en 0.15.14 inversait V pour rien et affichait la frame du jeu à l'envers. Le damier ne l'avait jamais révélé (motif symétrique verticalement).
+  - `VERTICES_BOTTOM_UP` (v = 1 en haut) → `createGameFrame` (`-Dxalvulkan.native.source=game`) ;
+  - `VERTICES_TOP_DOWN` (v = 0 en haut) → `create` (damier généré, désormais lui aussi dans le bon sens) ;
+  - `vertexBytes(boolean bottomUpSource)` explicite ; test renommé `quad_vertices_cover_both_row_orders` (v = 1 sur le sommet `y = -1` pour la source bas→haut, v = 0 pour haut→bas).
+
 ## 0.15.14
 
 - **Phase 1 — blit dynamique natif de la frame du jeu (`-Dxalvulkan.native.source=game`)** : le presenter natif n'affiche plus le damier mais la **vraie frame Minecraft**, en pleine résolution.

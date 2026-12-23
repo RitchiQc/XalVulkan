@@ -148,20 +148,21 @@ class NativeFoundationTest {
     }
 
     @Test
-    void flipped_quad_vertices_invert_v() {
-        java.nio.ByteBuffer normal = java.nio.ByteBuffer.wrap(NativeTexturedQuadPresenter.vertexBytes(false))
+    void quad_vertices_cover_both_row_orders() {
+        java.nio.ByteBuffer topDown = java.nio.ByteBuffer.wrap(NativeTexturedQuadPresenter.vertexBytes(false))
                 .order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        java.nio.ByteBuffer flipped = java.nio.ByteBuffer.wrap(NativeTexturedQuadPresenter.vertexBytes(true))
+        java.nio.ByteBuffer bottomUp = java.nio.ByteBuffer.wrap(NativeTexturedQuadPresenter.vertexBytes(true))
                 .order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        assertEquals(96, flipped.capacity());
-        assertEquals(1.0f, normal.getFloat(12), 0.0001f);
-        assertEquals(0.0f, flipped.getFloat(12), 0.0001f);
+        assertEquals(96, bottomUp.capacity());
+        // Sommet en NDC y = -1 = haut de l'écran en Vulkan : v = 1 pour une source glReadPixels.
+        assertEquals(0.0f, topDown.getFloat(12), 0.0001f);
+        assertEquals(1.0f, bottomUp.getFloat(12), 0.0001f);
         for (int vertex = 0; vertex < 6; vertex++) {
             int base = vertex * 16;
             for (int offset = 0; offset < 12; offset++) {
-                assertEquals(normal.get(base + offset), flipped.get(base + offset));
+                assertEquals(topDown.get(base + offset), bottomUp.get(base + offset));
             }
-            assertEquals(1.0f - normal.getFloat(base + 12), flipped.getFloat(base + 12), 0.0001f);
+            assertEquals(1.0f - topDown.getFloat(base + 12), bottomUp.getFloat(base + 12), 0.0001f);
         }
         assertArrayEquals(NativeTexturedQuadPresenter.vertexBytes(), NativeTexturedQuadPresenter.vertexBytes(false));
     }

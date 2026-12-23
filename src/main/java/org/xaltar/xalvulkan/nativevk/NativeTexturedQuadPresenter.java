@@ -77,8 +77,12 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             }
             """;
 
-    /** Deux triangles plein écran : x, y, u, v (v=0 en haut de l'image). */
-    private static final float[] VERTICES = {
+    /**
+     * Deux triangles plein écran : x, y, u, v. En Vulkan, NDC y = -1 est le **haut** de l'image
+     * (origine en haut à gauche) : v = 1 en haut correspond donc à une source stockée de
+     * <b>bas en haut</b>, comme les lignes rendues par {@code glReadPixels}.
+     */
+    private static final float[] VERTICES_BOTTOM_UP = {
             -1.0f, -1.0f, 0.0f, 1.0f,
             1.0f, -1.0f, 1.0f, 1.0f,
             -1.0f, 1.0f, 0.0f, 0.0f,
@@ -87,8 +91,8 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             1.0f, 1.0f, 1.0f, 0.0f
     };
 
-    /** Variante à l'envers : la première ligne lue par {@code glReadPixels} est le bas de l'écran. */
-    private static final float[] VERTICES_FLIPPED = {
+    /** Variante pour une source stockée de haut en bas (motif généré, v = 0 en haut). */
+    private static final float[] VERTICES_TOP_DOWN = {
             -1.0f, -1.0f, 0.0f, 0.0f,
             1.0f, -1.0f, 1.0f, 0.0f,
             -1.0f, 1.0f, 0.0f, 1.0f,
@@ -159,14 +163,14 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         this.source = source;
     }
 
-    /** Démo : damier violet Xaltar 64×64 ré-uploadé à chaque frame. */
+    /** Démo : damier violet Xaltar 64×64 ré-uploadé à chaque frame (motif stocké de haut en bas). */
     public static NativeTexturedQuadPresenter create(VulkanContext context, Swapchain swapchain) {
         return create(context, swapchain, TEXTURE_SIZE, TEXTURE_SIZE, false, "damier");
     }
 
     /**
      * Blit dynamique natif : texture à la taille de la swapchain, alimentée par la frame du
-     * jeu lue en OpenGL ({@code glReadPixels}, lignes de bas en haut → UV inversés).
+     * jeu lue en OpenGL ({@code glReadPixels} : lignes de bas en haut → UV haut = v 1).
      */
     public static NativeTexturedQuadPresenter createGameFrame(VulkanContext context, Swapchain swapchain) {
         return create(context, swapchain, swapchain.width(), swapchain.height(), true, "frame du jeu");
@@ -174,7 +178,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
 
     private static NativeTexturedQuadPresenter create(
             VulkanContext context, Swapchain swapchain,
-            int textureWidth, int textureHeight, boolean flipVertical, String source) {
+            int textureWidth, int textureHeight, boolean bottomUpSource, String source) {
         VkDevice device = context.device();
         long renderPass = VK_NULL_HANDLE;
         long[] imageViews = new long[swapchain.images().length];
@@ -224,7 +228,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             vertexBuffer = NativeResources.createBuffer(context, VERTEX_STRIDE * 6L,
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            vertexBuffer.write(device, vertexBytes(flipVertical));
+            vertexBuffer.write(device, vertexBytes(bottomUpSource));
             VertexLayout layout = new VertexLayout(VERTEX_STRIDE, List.of(
                     new VertexLayout.Attribute(0, VertexLayout.Format.FLOAT2, 0),
                     new VertexLayout.Attribute(1, VertexLayout.Format.FLOAT2, 8)));
@@ -284,14 +288,18 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         }
     }
 
-    /** Sommets du quad en little-endian (pos vec2 + uv vec2), UV à l'endroit. */
+    /** Sommets du quad pour une source stockée de haut en bas (motif généré). */
     static byte[] vertexBytes() {
         return vertexBytes(false);
     }
 
-    /** Sommets du quad ; {@code flipVertical} inverse les V (source lue de bas en haut). */
-    static byte[] vertexBytes(boolean flipVertical) {
-        float[] vertices = flipVertical ? VERTICES_FLIPPED : VERTICES;
+    /**
+     * Sommets du quad ; {@code bottomUpSource} = true pour une source dont la première ligne
+     * est le bas de l'image ({@code glReadPixels} : frame du jeu), false pour une source
+     * stockée de haut en bas (motif généré).
+     */
+    static byte[] vertexBytes(boolean bottomUpSource) {
+        float[] vertices = bottomUpSource ? VERTICES_BOTTOM_UP : VERTICES_TOP_DOWN;
         ByteBuffer buffer = ByteBuffer.allocate(vertices.length * 4).order(ByteOrder.LITTLE_ENDIAN);
         for (float value : vertices) {
             buffer.putFloat(value);
