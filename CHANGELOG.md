@@ -1,4 +1,9 @@
 # Changelog
+## 0.18.2 (Phase 2.1 — vues cubemap + limites documentées)
+
+- **Vues cubemap** : BlazeTextureView crée une vue VK_IMAGE_VIEW_TYPE_CUBE (6 couches) pour les textures USAGE_CUBEMAP_COMPATIBLE à 6 couches.
+- **Limites connues documentées** dans le README (gl_FragCoord, #moj_import, TEXEL_BUFFER, anti-lag).
+
 ## 0.18.1 (Phase 2.1 — correctif profondeur)
 
 - **Remap Z OpenGL → Vulkan** : les shaders de sommets reçoivent gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5 (les projections Blaze3D sont en [-1, 1], Vulkan clippe en [0, 1]) — désactivable via -Dxalvulkan.blaze.zremap=false. Test BlazeShadersTest (5 tests).

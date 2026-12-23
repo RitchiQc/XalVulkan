@@ -94,14 +94,18 @@ final class BlazeTextures {
         BlazeTextureView(VulkanContext context, BlazeTexture texture, int baseMip, int mipLevels) {
             super(texture, baseMip, mipLevels);
             this.texture = texture;
+            int layers = texture.getDepthOrLayers();
+            boolean cube = layers == 6
+                    && (texture.usage() & com.mojang.blaze3d.textures.GpuTexture.USAGE_CUBEMAP_COMPATIBLE) != 0;
             try (MemoryStack stack = stackPush()) {
                 VkImageViewCreateInfo info = VkImageViewCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
                         .image(texture.image)
-                        .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                        .viewType(cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D)
                         .format(texture.vkFormat)
                         .subresourceRange(r -> r.aspectMask(texture.aspect).baseMipLevel(baseMip)
-                                .levelCount(Math.max(1, mipLevels)).baseArrayLayer(0).layerCount(1));
+                                .levelCount(Math.max(1, mipLevels)).baseArrayLayer(0)
+                                .layerCount(cube ? 6 : 1));
                 LongBuffer out = stack.mallocLong(1);
                 BlazeResources.check(vkCreateImageView(context.device(), info, null, out),
                         "vkCreateImageView (blaze)");
