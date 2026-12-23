@@ -47,6 +47,7 @@ final class BlazePresenter implements AutoCloseable {
     private long renderPass;
     private int pipelineFormat = -1;
     private long cachedSwapchain;
+    private boolean swapchainOutOfDate;
     private final Map<Long, Long> imageViews = new HashMap<>();
     private final Map<Long, Long> renderFinishedByImage = new HashMap<>();
     private final Map<Long, Long> framebuffers = new HashMap<>();
@@ -107,10 +108,12 @@ final class BlazePresenter implements AutoCloseable {
             int result = vkAcquireNextImageKHR(vk, swapchain.handle(), ~0L, swapchain.imageAvailable(),
                     VK_NULL_HANDLE, out);
             if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-                XalVulkan.rebuildSwapchain(swapchain.width(), swapchain.height());
+                rebuildForCurrentSize();
                 return;
             }
-            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+            if (result == VK_SUBOPTIMAL_KHR) {
+                swapchainOutOfDate = true;
+            } else if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkAcquireNextImageKHR a echoue (VkResult " + result + ")");
             }
             index = out.get(0);
@@ -184,8 +187,11 @@ final class BlazePresenter implements AutoCloseable {
                     .pWaitSemaphores(wait).pWaitDstStageMask(stages)
                     .pCommandBuffers(buffers).pSignalSemaphores(signal);
             Blaze.trace("present soumission");
-        BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence()),
-                    "vkQueueSubmit (blaze present)");
+            int presentSubmit = vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence());
+            if (presentSubmit != VK_SUCCESS) {
+                enc.dumpRing("present vkQueueSubmit resultat " + presentSubmit);
+                BlazeResources.check(presentSubmit, "vkQueueSubmit (blaze present)");
+            }
             BlazeResources.check(vkWaitForFences(vk, swapchain.fence(), true, ~0L),
                     "vkWaitForFences (blaze present)");
             BlazeResources.check(vkResetFences(vk, swapchain.fence()), "vkResetFences (blaze)");
@@ -194,11 +200,17 @@ final class BlazePresenter implements AutoCloseable {
                     .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR).pWaitSemaphores(signal).swapchainCount(1)
                     .pSwapchains(stack.longs(swapchain.handle())).pImageIndices(stack.ints(index));
             int result = vkQueuePresentKHR(context.graphicsQueue(), presentInfo);
-            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+            if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+                swapchainOutOfDate = true;
+            } else if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + result + ")");
             }
         }
         enc.releaseFrameResources();
+        if (swapchainOutOfDate) {
+            swapchainOutOfDate = false;
+            rebuildForCurrentSize();
+        }
         Blaze.trace("present ok");
         Blaze.markPresented();
     }
@@ -216,10 +228,7 @@ final class BlazePresenter implements AutoCloseable {
             int width = w.get(0);
             int height = h.get(0);
             if (width > 0 && height > 0 && (width != current.width() || height != current.height())) {
-                BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (resize)");
-                destroySwapchainCaches();
-                cachedSwapchain = 0L;
-                XalVulkan.rebuildSwapchain(width, height);
+                rebuildForCurrentSize();
                 current = XalVulkan.vulkanSwapchain();
             }
         }
@@ -233,8 +242,33 @@ final class BlazePresenter implements AutoCloseable {
         return current;
     }
 
-    /** Detruit nos vues/framebuffers/semaphores lies a la swapchain (avant de reconstruire la swapchain). */
+    /** Detruit nos caches lies a la swapchain puis la reconstruit a la taille courante (jamais en 0x0). */
+    private Swapchain rebuildForCurrentSize() {
+        long window = XalVulkan.glfwWindowHandle();
+        if (window == 0L) {
+            return XalVulkan.vulkanSwapchain();
+        }
+        int width;
+        int height;
+        try (MemoryStack stack = stackPush()) {
+            IntBuffer w = stack.mallocInt(1);
+            IntBuffer h = stack.mallocInt(1);
+            glfwGetFramebufferSize(window, w, h);
+            width = w.get(0);
+            height = h.get(0);
+        }
+        if (width <= 0 || height <= 0) {
+            return XalVulkan.vulkanSwapchain();
+        }
+        destroySwapchainCaches();
+        cachedSwapchain = 0L;
+        XalVulkan.rebuildSwapchain(width, height);
+        return XalVulkan.vulkanSwapchain();
+    }
+
+    /** Detruit nos vues/framebuffers/semaphores lies a la swapchain (apres attente du GPU). */
     private void destroySwapchainCaches() {
+        BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (resize)");
         for (long semaphore : renderFinishedByImage.values()) {
             vkDestroySemaphore(vk, semaphore, null);
         }
@@ -247,6 +281,12 @@ final class BlazePresenter implements AutoCloseable {
             vkDestroyImageView(vk, imageView, null);
         }
         imageViews.clear();
+    }
+
+    /** Appele par XalVulkan avant de detruire la swapchain (chemin externe) : libere nos ressources liees. */
+    void destroySwapchainCachesNow() {
+        destroySwapchainCaches();
+        cachedSwapchain = 0L;
     }
     private void ensurePipeline(int format) {
         if (pipeline != 0L && pipelineFormat == format) {

@@ -189,6 +189,30 @@ public final class Blaze {
         return REQUESTED && consumeResize();
     }
 
+    /** Hook appele par XalVulkan juste avant de detruire la swapchain (resize) : vide la frame et libere nos caches lies. */
+    public static void beforeSwapchainCloseHook() {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.beforeSwapchainClose();
+        }
+    }
+
+    /** Entree dans le journal circulaire de diagnostic (commandes structurelles). */
+    static void ring(String entry) {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.ring(entry);
+        }
+    }
+
+    /** Une image vient d'etre creee : son layout memori repart d'UNDEFINED (handle recycle par le driver). */
+    static void resetLayout(long handle) {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.resetLayout(handle);
+        }
+    }
+
     public static boolean active() {
         return active;
     }

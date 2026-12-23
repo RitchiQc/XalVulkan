@@ -24,6 +24,8 @@ final class BlazeTextures {
     private static final boolean NO_DESTROY = System.getenv("XALVULKAN_BLAZE_NODESTROY") != null;
     private static final boolean KEEP_IMAGES = System.getenv("XALVULKAN_BLAZE_KEEPIMG") != null;
     private static final boolean KEEP_VIEWS = System.getenv("XALVULKAN_BLAZE_KEEPVIEW") != null;
+    static final java.util.concurrent.atomic.AtomicInteger LIVE_IMAGES = new java.util.concurrent.atomic.AtomicInteger();
+    static final java.util.concurrent.atomic.AtomicLong LIVE_BYTES = new java.util.concurrent.atomic.AtomicLong();
 
     private BlazeTextures() {
     }
@@ -76,6 +78,11 @@ final class BlazeTextures {
                 LongBuffer out = stack.mallocLong(1);
                 BlazeResources.check(vkCreateImage(device, info, null, out), "vkCreateImage (blaze)");
                 image = out.get(0);
+                Blaze.resetLayout(image);
+                LIVE_IMAGES.incrementAndGet();
+                LIVE_BYTES.addAndGet((long) Math.max(1, width) * Math.max(1, height) * 4L);
+                Blaze.ring("create texture " + getLabel() + " " + width + "x" + height + " -> image " + image
+                        + " vivantes " + LIVE_IMAGES.get() + " ~" + (LIVE_BYTES.get() >> 20) + " Mo");
                 VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
                 vkGetImageMemoryRequirements(device, image, requirements);
                 VkMemoryAllocateInfo allocate = VkMemoryAllocateInfo.calloc(stack)
@@ -109,6 +116,7 @@ final class BlazeTextures {
             }
             VulkanContext context = Blaze.context();
             if (context != null) {
+                Blaze.ring("close texture " + getLabel() + " image " + image + " views " + openViews.size());
                 Blaze.destroyLater(() -> {
                     for (BlazeTextureView open : new java.util.ArrayList<>(openViews)) {
                         open.destroyHandle();
@@ -119,6 +127,8 @@ final class BlazeTextures {
                         Blaze.step("destroy image " + getLabel());
                         vkDestroyImage(context.device(), image, null);
                         vkFreeMemory(context.device(), memory, null);
+                        LIVE_IMAGES.decrementAndGet();
+                        LIVE_BYTES.addAndGet(-(long) Math.max(1, getWidth(0)) * Math.max(1, getHeight(0)) * 4L);
                     }
                 });
             }

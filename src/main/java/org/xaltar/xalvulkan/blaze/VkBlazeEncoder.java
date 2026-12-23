@@ -64,6 +64,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     private volatile boolean frameOpen;
     private boolean closed;
     private final Map<Long, Integer> layouts = new HashMap<>();
+    private final Map<Long, Integer> layoutAspects = new HashMap<>();
     private final Map<Long, Long> renderPasses = new HashMap<>();
     private final Map<FbKey, Long> framebuffers = new HashMap<>();
     private final Map<Long, Long> attachmentViews = new HashMap<>();
@@ -76,6 +77,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     private GpuTextureView dummyView;
     private BlazeResources.BlazeBuffer uniformSnapshot;
     private long snapshotCursor;
+    private boolean cleaningUp;
     private GpuSampler dummySampler;
     private GpuBuffer dummyUniform;
     private BlazePresenter presenter;
@@ -172,16 +174,31 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     void transition(long image, int aspect, int newLayout) {
         int old = layouts.getOrDefault(image, VK_IMAGE_LAYOUT_UNDEFINED);
+        Integer knownAspect = layoutAspects.get(image);
+        if (knownAspect != null && knownAspect != aspect) {
+            old = VK_IMAGE_LAYOUT_UNDEFINED;
+        }
         if (old == newLayout) {
             return;
         }
+        ring("transition image " + image + " aspect " + aspect + " " + old + " -> " + newLayout);
         barrier(image, aspect, old, newLayout, 0, VK_REMAINING_MIP_LEVELS);
         layouts.put(image, newLayout);
+        layoutAspects.put(image, aspect);
+    }
+
+    /** Une image vient d'etre creee : le driver peut recycler un handle, son layout repart d'UNDEFINED. */
+    void resetLayout(long handle) {
+        layouts.remove(handle);
+        layoutAspects.remove(handle);
     }
 
     /** Oublie une image/vue detruite (layout + framebuffers susceptibles de la referencer). */
     void forget(long handle) {
+        ring("forget image " + handle + " (caches framebuffers=" + framebuffers.size()
+                + " attachmentViews=" + attachmentViews.size() + ")");
         layouts.remove(handle);
+        layoutAspects.remove(handle);
         if (!framebuffers.isEmpty() || !attachmentViews.isEmpty()) {
             vkDeviceWaitIdle(vk);
             for (long framebuffer : framebuffers.values()) {
@@ -492,6 +509,49 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    private final java.util.ArrayDeque<String> ring = new java.util.ArrayDeque<>();
+
+    /** Journal circulaire des dernieres commandes structurelles (diagnostic device lost). */
+    void ring(String entry) {
+        synchronized (ring) {
+            if (ring.size() >= 300) {
+                ring.removeFirst();
+            }
+            ring.addLast(entry);
+        }
+    }
+
+    void dumpRing(String reason) {
+        StringBuilder sb = new StringBuilder("=== anneau des commandes Blaze3D (" + reason + ") ===");
+        synchronized (ring) {
+            for (String entry : ring) {
+                sb.append(System.lineSeparator()).append(entry);
+            }
+        }
+        LOG.info("Blaze3D Vulkan : " + sb);
+        try {
+            java.nio.file.Files.writeString(java.nio.file.Path.of(
+                    System.getProperty("java.io.tmpdir"), "xal-blaze-ring.txt"), sb.toString());
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Appele par XalVulkan juste avant de detruire la swapchain (resize) : vide la frame et libere nos caches lies. */
+    void beforeSwapchainClose() {
+        lockFrame();
+        try {
+            if (frameOpen && currentRenderPass == 0) {
+                submitAndWaitLocked();
+            }
+            BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (avant swapchain)");
+            if (presenter != null) {
+                presenter.destroySwapchainCachesNow();
+            }
+        } finally {
+            unlockFrame();
+        }
+    }
+
     private void submitAndWaitLocked() {
         if (!frameOpen) {
             return;
@@ -503,32 +563,47 @@ final class VkBlazeEncoder implements CommandEncoder {
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(commandHandle));
             Blaze.trace("submitAndWait soumission (" + graveyard.size() + " ressources)");
-        BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
-                    "vkQueueSubmit (blaze)");
-        Blaze.trace("submitAndWait ok");
+            ring("submit frame (" + graveyard.size() + " ressources, frameOpen -> false)");
+            int submitResult = vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE);
+            if (submitResult != VK_SUCCESS) {
+                dumpRing("vkQueueSubmit resultat " + submitResult);
+                BlazeResources.check(submitResult, "vkQueueSubmit (blaze)");
+            }
+            Blaze.trace("submitAndWait ok");
         }
         int waitResult = vkQueueWaitIdle(context.graphicsQueue());
         if (waitResult != VK_SUCCESS) {
+            ring("waitIdle resultat " + waitResult);
+            dumpRing("vkQueueWaitIdle resultat " + waitResult);
             Blaze.trace("submitAndWait waitIdle resultat " + waitResult);
         }
         cleanup();
     }
 
     void cleanup() {
-        for (AutoCloseable item : graveyard) {
-            try {
-                item.close();
-            } catch (Exception ignored) {
+        if (cleaningUp) {
+            return;
+        }
+        cleaningUp = true;
+        try {
+            List<AutoCloseable> items = new ArrayList<>(graveyard);
+            graveyard.clear();
+            for (AutoCloseable item : items) {
+                try {
+                    item.close();
+                } catch (Exception ignored) {
+                }
             }
-        }
-        graveyard.clear();
-        List<Runnable> actions;
-        synchronized (pendingDestroy) {
-            actions = new ArrayList<>(pendingDestroy);
-            pendingDestroy.clear();
-        }
-        for (Runnable action : actions) {
-            action.run();
+            List<Runnable> actions;
+            synchronized (pendingDestroy) {
+                actions = new ArrayList<>(pendingDestroy);
+                pendingDestroy.clear();
+            }
+            for (Runnable action : actions) {
+                action.run();
+            }
+        } finally {
+            cleaningUp = false;
         }
     }
 
@@ -562,6 +637,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (!frameOpen) {
             lockFrame();
             try {
+                BlazeResources.check(vkQueueWaitIdle(context.graphicsQueue()), "vkQueueWaitIdle (destroy)");
                 cleanup();
             } finally {
                 unlockFrame();
@@ -661,6 +737,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             layouts.put(dt.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         }
         beginRenderPass(renderPass);
+        ring("pass " + width + "x" + height + " fmt " + ct.vkFormat + " depth " + depthFormat + " rp " + renderPass
+                + " fb " + fb + " colorView " + attachmentView(cv) + " depthView " + depthAttachment
+                + " colorImg " + ct.image + " depthImg " + (dt == null ? 0L : dt.image)
+                + " label " + ct.getLabel());
         if (System.getenv("XALVULKAN_BLAZE_DEBUGTRI") != null) {
             BlazeDebugTriangle.draw(buffer, renderPass, width, height);
         }
@@ -721,13 +801,16 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     private void clearDepthTextureLocked(GpuTexture texture, double depth) {
         BlazeTextures.BlazeTexture t = (BlazeTextures.BlazeTexture) texture;
-        transition(t.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        transition(t.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL);
         try (MemoryStack stack = stackPush()) {
             VkClearDepthStencilValue value = VkClearDepthStencilValue.calloc(stack)
                     .depth((float) depth).stencil(0);
-            vkCmdClearDepthStencilImage(frame(), t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, value,
+            vkCmdClearDepthStencilImage(frame(), t.image, VK_IMAGE_LAYOUT_GENERAL, value,
                     VkImageSubresourceRange.calloc(stack).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT)
                             .baseMipLevel(0).levelCount(VK_REMAINING_MIP_LEVELS).baseArrayLayer(0).layerCount(1));
+        }
+        if ((t.usage() & BlazeState.TEXTURE_BINDING) != 0) {
+            transition(t.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         }
     }
     @Override
@@ -1270,7 +1353,20 @@ final class VkBlazeEncoder implements CommandEncoder {
             presenter = new BlazePresenter(this, context);
         }
         presenter.present(view);
+        if (RESIZE_TEST && presentCount > 60 && presentCount % 60 == 0) {
+            long window = org.xaltar.xalvulkan.XalVulkan.glfwWindowHandle();
+            if (window != 0L) {
+                int step = (resizeStep++ % (RESIZE_TEST_SIZES.length / 2)) * 2;
+                org.lwjgl.glfw.GLFW.glfwSetWindowSize(window, RESIZE_TEST_SIZES[step],
+                        RESIZE_TEST_SIZES[step + 1]);
+                Blaze.trace("resizetest -> " + RESIZE_TEST_SIZES[step] + "x" + RESIZE_TEST_SIZES[step + 1]);
+            }
+        }
     }
+
+    private static final boolean RESIZE_TEST = System.getenv("XALVULKAN_BLAZE_RESIZETEST") != null;
+    private static final int[] RESIZE_TEST_SIZES = {1024, 600, 1400, 800, 870, 519, 640, 400, 1200, 700};
+    private int resizeStep;
 
     @Override
     public GpuFence createFence() {

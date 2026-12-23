@@ -727,6 +727,7 @@ public final class XalVulkan implements ClientModInitializer {
         String mode = activeMode;
         try {
             currentContext.waitIdle();
+            BlazeBridge.beforeSwapchainClose();
             if (frameCompositor != null) {
                 frameCompositor.close();
                 frameCompositor = null;
@@ -794,6 +795,9 @@ public final class XalVulkan implements ClientModInitializer {
 
     /** Recrée la swapchain à la taille demandée (redimensionnement du backend Blaze3D). */
     public static void rebuildSwapchain(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            return;
+        }
         recreateForSize(width, height);
     }
 

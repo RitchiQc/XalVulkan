@@ -42,6 +42,7 @@ final class VkBlazeDevice implements GpuDevice {
         this.context = context;
         readFeatures(context);
         this.encoder = new VkBlazeEncoder(this, context);
+        Blaze.encoder(this.encoder);
     }
 
     private static void readFeatures(VulkanContext context) {
