@@ -49,6 +49,9 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class NativeTexturedQuadPresenter implements AutoCloseable {
     private static final long NO_TIMEOUT = ~0L;
     public static final int TEXTURE_SIZE = 64;
+    /** Le damier est périodique sur 16 px : 16 phases suffisent pour un défilement continu. */
+    public static final int PATTERN_PHASES = 16;
+    private static final byte[][] PHASE_CACHE = new byte[PATTERN_PHASES][];
     private static final int VERTEX_STRIDE = 16;
 
     private static final String VERTEX_SHADER = """
@@ -238,11 +241,17 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
 
     /** Damier 8 px : violet Xaltar (139,92,246) et sombre (24,26,34), alpha 255. */
     public static byte[] patternPixels(int size) {
+        return patternPixels(size, 0);
+    }
+
+    /** Damier 8 px décalé horizontalement de {@code shift} pixels (défilement). */
+    public static byte[] patternPixels(int size, int shift) {
         byte[] pixels = new byte[size * size * 4];
         int index = 0;
         for (int y = 0; y < size; y++) {
             for (int x = 0; x < size; x++) {
-                boolean light = ((x / 8) + (y / 8)) % 2 == 0;
+                int shifted = (((x + shift) % size) + size) % size;
+                boolean light = ((shifted / 8) + (y / 8)) % 2 == 0;
                 pixels[index++] = (byte) (light ? 139 : 24);
                 pixels[index++] = (byte) (light ? 92 : 26);
                 pixels[index++] = (byte) (light ? 246 : 34);
@@ -250,6 +259,27 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             }
         }
         return pixels;
+    }
+
+    /** Damier défilant d'une phase à la suivante : motif mis en cache (aucune allocation par frame). */
+    public static byte[] patternForFrame(long frame) {
+        int phase = (int) Math.floorMod(frame, (long) PATTERN_PHASES);
+        byte[] cached = PHASE_CACHE[phase];
+        if (cached == null) {
+            cached = patternPixels(TEXTURE_SIZE, phase);
+            PHASE_CACHE[phase] = cached;
+        }
+        return cached;
+    }
+
+    /** Remplace le contenu de la texture (staging → image, attente GPU) : textures dynamiques. */
+    public void updateTexture(byte[] rgba) {
+        int expected = TEXTURE_SIZE * TEXTURE_SIZE * 4;
+        if (rgba == null || rgba.length != expected) {
+            throw new IllegalArgumentException("texture attendue : " + expected + " octets");
+        }
+        staging.write(context.device(), rgba);
+        uploadTexture(context, texture, staging);
     }
 
     /** Copie le staging dans l'image (UNDEFINED → TRANSFER_DST → SHADER_READ_ONLY) puis attend la fin. */
@@ -262,40 +292,14 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
                     .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
             check(vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer");
-            VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
-                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                    .baseMipLevel(0)
-                    .levelCount(1)
-                    .baseArrayLayer(0)
-                    .layerCount(1);
-            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
-            barrier.get(0)
-                    .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
-                    .srcAccessMask(0)
-                    .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                    .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
-                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
-                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                    .image(texture.handle())
-                    .subresourceRange(range);
+            VkImageMemoryBarrier.Buffer barrier = textureBarrier(stack, texture.handle(),
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    0, VK_ACCESS_TRANSFER_WRITE_BIT);
             vkCmdPipelineBarrier(commandBuffer,
                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, null, null, barrier);
-            VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
-            region.get(0)
-                    .bufferOffset(0)
-                    .bufferRowLength(0)
-                    .bufferImageHeight(0)
-                    .imageSubresource(sub -> sub
-                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                            .mipLevel(0)
-                            .baseArrayLayer(0)
-                            .layerCount(1))
-                    .imageOffset(offset -> offset.x(0).y(0).z(0))
-                    .imageExtent(extent -> extent.width(TEXTURE_SIZE).height(TEXTURE_SIZE).depth(1));
             vkCmdCopyBufferToImage(commandBuffer, staging.handle(), texture.handle(),
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copyRegion(stack));
             barrier.get(0)
                     .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
@@ -311,6 +315,46 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
             check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE), "vkQueueSubmit (upload)");
             check(vkQueueWaitIdle(context.graphicsQueue()), "vkQueueWaitIdle (upload)");
         }
+    }
+
+    /** Barrière de layout d'image pour la texture du quad. */
+    private static VkImageMemoryBarrier.Buffer textureBarrier(MemoryStack stack, long image,
+            int oldLayout, int newLayout, int srcAccess, int dstAccess) {
+        VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
+                .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                .baseMipLevel(0)
+                .levelCount(1)
+                .baseArrayLayer(0)
+                .layerCount(1);
+        VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+        barrier.get(0)
+                .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                .srcAccessMask(srcAccess)
+                .dstAccessMask(dstAccess)
+                .oldLayout(oldLayout)
+                .newLayout(newLayout)
+                .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresourceRange(range);
+        return barrier;
+    }
+
+    /** Région de copie staging → texture (64×64 RGBA). */
+    private static VkBufferImageCopy.Buffer copyRegion(MemoryStack stack) {
+        VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+        region.get(0)
+                .bufferOffset(0)
+                .bufferRowLength(0)
+                .bufferImageHeight(0)
+                .imageSubresource(sub -> sub
+                        .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0)
+                        .baseArrayLayer(0)
+                        .layerCount(1))
+                .imageOffset(offset -> offset.x(0).y(0).z(0))
+                .imageExtent(extent -> extent.width(TEXTURE_SIZE).height(TEXTURE_SIZE).depth(1));
+        return region;
     }
 
     private static long createRenderPass(VkDevice device, int format, MemoryStack stack) {
@@ -374,9 +418,25 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
 
     /** Rend le quad texturé dans l'image de swapchain acquise puis la présente. */
     public void renderAndPresent() {
+        renderAndPresent(null);
+    }
+
+    /**
+     * Rend le quad texturé et présente ; si {@code rgba} est fourni, la texture est remplacée
+     * dans la même soumission (staging → copie → barrières → draw) : textures dynamiques par frame.
+     */
+    public void renderAndPresent(byte[] rgba) {
         VkDevice device = context.device();
         VkQueue queue = context.graphicsQueue();
         VkCommandBuffer commandBuffer = context.commandBuffer();
+        byte[] pixels = rgba;
+        if (pixels != null) {
+            int expected = TEXTURE_SIZE * TEXTURE_SIZE * 4;
+            if (pixels.length != expected) {
+                throw new IllegalArgumentException("texture attendue : " + expected + " octets");
+            }
+            staging.write(device, pixels);
+        }
         try (MemoryStack stack = stackPush()) {
             IntBuffer imageIndex = stack.mallocInt(1);
             int acquire = vkAcquireNextImageKHR(device, swapchain.handle(), NO_TIMEOUT,
@@ -390,6 +450,24 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
                     .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
             check(vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer");
+            if (pixels != null) {
+                VkImageMemoryBarrier.Buffer barrier = textureBarrier(stack, texture.handle(),
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                vkCmdPipelineBarrier(commandBuffer,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0, null, null, barrier);
+                vkCmdCopyBufferToImage(commandBuffer, staging.handle(), texture.handle(),
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copyRegion(stack));
+                barrier.get(0)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
+                        .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                        .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                vkCmdPipelineBarrier(commandBuffer,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        0, null, null, barrier);
+            }
             VkClearValue.Buffer clear = VkClearValue.calloc(1, stack);
             clear.get(0).color().float32(0, 0.05f).float32(1, 0.06f).float32(2, 0.10f).float32(3, 1.0f);
             VkRenderPassBeginInfo renderPassInfo = VkRenderPassBeginInfo.calloc(stack)
@@ -453,7 +531,7 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     }
 
     public String describe() {
-        return "natif (nativevk) : quad texturé " + TEXTURE_SIZE + "x" + TEXTURE_SIZE
+        return "quad texturé " + TEXTURE_SIZE + "x" + TEXTURE_SIZE
                 + " (image + sampler + 1 set COMBINED_IMAGE_SAMPLER), 1 pipeline, "
                 + framebuffers.length + " framebuffers " + swapchain.width() + "x" + swapchain.height()
                 + ", format " + swapchain.format();

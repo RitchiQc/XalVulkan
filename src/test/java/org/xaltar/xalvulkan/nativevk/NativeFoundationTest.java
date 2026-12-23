@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -93,6 +94,27 @@ class NativeFoundationTest {
         int darkBlock = (0 * 16 + 8) * 4;
         assertEquals((byte) 24, pixels[darkBlock]);
         assertEquals((byte) 34, pixels[darkBlock + 2]);
+    }
+
+    @Test
+    void textured_quad_pattern_scrolls_in_cached_phases() {
+        byte[] base = NativeTexturedQuadPresenter.patternPixels(16, 0);
+        byte[] shifted = NativeTexturedQuadPresenter.patternPixels(16, 8);
+        assertEquals(16 * 16 * 4, shifted.length);
+        assertEquals((byte) 24, shifted[0]);
+        assertEquals(base[8 * 4], shifted[0]);
+        assertArrayEquals(base, NativeTexturedQuadPresenter.patternPixels(16, 16));
+        assertArrayEquals(base, NativeTexturedQuadPresenter.patternPixels(16, -16));
+
+        int size = NativeTexturedQuadPresenter.TEXTURE_SIZE;
+        byte[] phase0 = NativeTexturedQuadPresenter.patternForFrame(0);
+        assertEquals(size * size * 4, phase0.length);
+        assertSame(phase0, NativeTexturedQuadPresenter.patternForFrame(NativeTexturedQuadPresenter.PATTERN_PHASES));
+        assertSame(phase0, NativeTexturedQuadPresenter.patternForFrame(0));
+        assertEquals((byte) 139, phase0[0]);
+        assertEquals((byte) 24, NativeTexturedQuadPresenter.patternForFrame(8)[0]);
+        assertSame(NativeTexturedQuadPresenter.patternForFrame(-3),
+                NativeTexturedQuadPresenter.patternForFrame(NativeTexturedQuadPresenter.PATTERN_PHASES - 3));
     }
 
     @Test

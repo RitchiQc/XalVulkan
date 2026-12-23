@@ -1,4 +1,11 @@
 # Changelog
+## 0.15.6
+
+- **Phase 1 — texture dynamique par frame** : `NativeTexturedQuadPresenter.renderAndPresent(byte[] rgba)` écrit le staging (mémoire hôte cohérente) puis, **dans la même soumission que le draw**, enchaîne `SHADER_READ_ONLY → TRANSFER_DST_OPTIMAL`, `vkCmdCopyBufferToImage` et le retour en `SHADER_READ_ONLY_OPTIMAL` avant le render pass — aucun `vkQueueWaitIdle` supplémentaire par frame. Barrières et région de copie factorisées (`textureBarrier`, `copyRegion`) et réutilisées par l'upload initial.
+- **Démo animée** : `patternPixels(size, shift)` (damier décalé horizontalement) et `patternForFrame(frame)` (16 phases périodiques mises en cache, zéro allocation par frame). `-Dxalvulkan.native=true -Dxalvulkan.frame=true` fait défiler le damier violet Xaltar à chaque frame ; log `Natif (nativevk) : N frames présentées (texture 64x64 ré-uploadée par frame)`.
+- Log : préfixe doublé corrigé (`Natif (nativevk) : quad texturé 64x64 …`).
+- Tests : `textured_quad_pattern_scrolls_in_cached_phases` (décalage, périodicité 16 px, cache de phases).
+
 ## 0.15.5
 
 - **Phase 1 — quad texturé natif (`NativeTexturedQuadPresenter`)** : texture 64×64 générée (damier violet Xaltar/sombre), uploadée par staging (`vkCmdCopyBufferToImage`, transitions `UNDEFINED → TRANSFER_DST → SHADER_READ_ONLY`), sampler linéaire + set de descripteurs `COMBINED_IMAGE_SAMPLER` (`NativeDescriptors`), pipeline natif position+UV (`NativePipelines` + `VertexLayout`), `vkCmdDraw(6)` et présentation swapchain. Remplace le triangle comme démo `-Dxalvulkan.native=true -Dxalvulkan.frame=true` : valide en jeu buffer → texture → descripteurs → pipeline → render pass → submit → present.
