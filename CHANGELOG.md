@@ -1,4 +1,11 @@
 # Changelog
+## 0.15.2
+
+- **Retour à chaud Vulkan → OpenGL corrigé (écran figé)** : en mode `auto`, quand les shaders Iris sont désactivés en jeu, la composition est coupée **et la swapchain + la surface Vulkan sont détruites** (après `vkDeviceWaitIdle`). La swapchain DXGI gardait la main sur le HWND après avoir présenté, ce qui laissait la fenêtre figée sur la dernière image au retour du flip OpenGL. Surface, swapchain et compositeur sont recréés à la prochaine activation à chaud (activation shaders).
+- **Bascule plus rapide** : sondage d'`iris.properties` **basé sur le temps** (toutes les 100 ms, au lieu de 60 frames), temporisation de **500 ms** après le dernier changement du fichier (Iris écrit puis recharge son pipeline/Voxy) et débounce de 2 sondages → réaction en ~0,2–0,3 s quel que soit le FPS.
+- **Instrumentation** : `Bascule composition : … (N ms)` à l'activation et à la coupure ; compteur en flip natif `Rendu OpenGL natif : 600 frames, N FPS (X.XX ms/frame)` toutes les 600 frames (remis à zéro à chaque bascule).
+- `recreateForSize` ignore les redimensionnements quand la surface Vulkan n'existe pas (mode flip natif après coupure à chaud).
+
 ## 0.15.1
 
 - **Flux de sommets natif (`VertexLayout`)** : description pure (stride, attributs `FLOAT2`/`FLOAT3`/`FLOAT4`/`UBYTE4_NORMALIZED`, décalages) validée à la construction ; `NativePipelines.create` accepte désormais un `VertexLayout` et renseigne `pVkVertexInputBindingDescriptions`/`pVertexAttributeDescriptions` (binding 0). Test `vertex_layouts_validate_stride_and_offsets`.

@@ -14,7 +14,9 @@ import org.xaltar.xalvulkan.vk.TriangleRenderer;
 import org.xaltar.xalvulkan.vk.VkSurface;
 import org.xaltar.xalvulkan.vk.VulkanContext;
 
+import java.io.IOException;
 import java.nio.IntBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.lwjgl.system.MemoryStack.stackPush;
@@ -47,15 +49,20 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile boolean upscaleActive;
     private static volatile boolean resizeRequested;
     private static volatile boolean tickHandled;
-    private static final int IRIS_POLL_FRAMES = 60;
+    private static final long IRIS_POLL_NANOS = 100_000_000L;
+    private static final long IRIS_SETTLE_NANOS = 500_000_000L;
     private static final int IRIS_DEBOUNCE_POLLS = 2;
     private static volatile ComposeMode composeMode = ComposeMode.OFF;
     private static volatile boolean composeForced;
     private static volatile boolean autoToggleArmed;
-    private static volatile int irisPollCountdown;
+    private static volatile long irisNextPollNanos;
     private static volatile boolean irisCandidate;
     private static volatile int irisCandidatePolls;
+    private static volatile long irisFileStamp;
+    private static volatile long irisFileChangedNanos;
     private static volatile Path irisConfigFile;
+    private static volatile long nativeFrames;
+    private static volatile long nativeWindowStart;
 
     @Override
     public void onInitializeClient() {
@@ -207,19 +214,43 @@ public final class XalVulkan implements ClientModInitializer {
         return file != null && IrisState.installed() && IrisState.shadersActive(file);
     }
 
+    /** Empreinte (mtime + taille) de iris.properties, -1 si illisible. */
+    private static long irisFileStamp() {
+        Path file = irisConfigFile;
+        if (file == null) {
+            return -1L;
+        }
+        try {
+            return Files.getLastModifiedTime(file).toMillis() * 31L + Files.size(file);
+        } catch (IOException | RuntimeException error) {
+            return -1L;
+        }
+    }
+
     /**
      * Bascule à chaud (mode auto) : active ou coupe la composition selon l'état des
-     * shaderpacks Iris, avec un débounce de deux sondages pour ne pas réagir au milieu
-     * d'un rechargement de pipeline d'Iris.
+     * shaderpacks Iris. Sondage toutes les 100 ms, temporisation de 500 ms après le
+     * dernier changement de iris.properties (Iris écrit puis recharge son pipeline)
+     * et débounce de deux sondages avant d'agir.
      */
     private static void maybeToggleComposition() {
-        if (!autoToggleArmed || context == null || swapchain == null) {
+        if (!autoToggleArmed || context == null || windowHandle == 0L) {
             return;
         }
-        if (--irisPollCountdown > 0) {
+        long now = System.nanoTime();
+        if (now < irisNextPollNanos) {
             return;
         }
-        irisPollCountdown = IRIS_POLL_FRAMES;
+        irisNextPollNanos = now + IRIS_POLL_NANOS;
+        long stamp = irisFileStamp();
+        if (stamp != irisFileStamp) {
+            irisFileStamp = stamp;
+            irisFileChangedNanos = now;
+        }
+        if (now - irisFileChangedNanos < IRIS_SETTLE_NANOS) {
+            irisCandidatePolls = 0;
+            return;
+        }
         boolean active = irisShadersActive();
         if (active == irisCandidate) {
             irisCandidatePolls++;
@@ -242,7 +273,16 @@ public final class XalVulkan implements ClientModInitializer {
     }
 
     private static void enableCompositionHot() {
+        long started = System.nanoTime();
         try {
+            if (surface == null) {
+                surface = VkSurface.create(context, windowHandle);
+                LOG.info("Surface Vulkan V2 : " + surface.description());
+            }
+            if (swapchain == null) {
+                swapchain = Swapchain.create(context, surface, gameVsync);
+                LOG.info("Swapchain V2 : " + swapchain.describe());
+            }
             float scale = renderScale();
             FrameCompositor created = FrameCompositor.create(context, swapchain, scale, renderSharpen());
             frameCompositor = created;
@@ -251,7 +291,9 @@ public final class XalVulkan implements ClientModInitializer {
                 upscaleActive = true;
                 resizeRequested = true;
             }
-            LOG.info("Rendu V3.2 (auto) : shaderpack Iris actif → composition activée à chaud");
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+            LOG.info("Rendu V3.2 (auto) : shaderpack Iris actif → composition activée à chaud ("
+                    + elapsedMs + " ms)");
             LOG.info("Rendu V3.2 : " + created.describe());
         } catch (Throwable error) {
             frameCompositor = null;
@@ -260,12 +302,21 @@ public final class XalVulkan implements ClientModInitializer {
     }
 
     private static void disableCompositionHot() {
+        long started = System.nanoTime();
         FrameCompositor current = frameCompositor;
         frameCompositor = null;
         activeMode = "";
         if (upscaleActive) {
             upscaleActive = false;
             resizeRequested = true;
+        }
+        VulkanContext currentContext = context;
+        if (currentContext != null) {
+            try {
+                currentContext.waitIdle();
+            } catch (Throwable error) {
+                LOG.warn("Rendu V3.2 (auto) : attente du device : " + describe(error));
+            }
         }
         if (current != null) {
             try {
@@ -274,7 +325,40 @@ public final class XalVulkan implements ClientModInitializer {
                 LOG.warn("Rendu V3.2 (auto) : libération du compositeur : " + describe(error));
             }
         }
-        LOG.info("Rendu V3.2 (auto) : plus aucun shaderpack Iris → composition coupée, flip OpenGL natif");
+        // La swapchain DXGI garde la main sur le HWND après avoir présenté : détruite avec
+        // la surface, elle rend l'affichage au flip OpenGL (recréées à la prochaine activation).
+        try {
+            if (swapchain != null) {
+                swapchain.close();
+                swapchain = null;
+            }
+            if (surface != null) {
+                surface.close();
+                surface = null;
+            }
+        } catch (Throwable error) {
+            LOG.warn("Rendu V3.2 (auto) : libération de la swapchain : " + describe(error));
+        }
+        nativeFrames = 0L;
+        nativeWindowStart = 0L;
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+        LOG.info("Rendu V3.2 (auto) : plus aucun shaderpack Iris → composition coupée, flip OpenGL natif ("
+                + elapsedMs + " ms)");
+    }
+
+    /** Compteur de cadence en flip OpenGL natif (aucune composition) : une ligne / 600 frames. */
+    private static void recordNativeFrame() {
+        long count = ++nativeFrames;
+        long now = System.nanoTime();
+        if (count % 600 == 1) {
+            nativeWindowStart = now;
+        } else if (count % 600 == 0) {
+            double seconds = (now - nativeWindowStart) / 1_000_000_000.0;
+            double msPerFrame = seconds * 1000.0 / 600.0;
+            long fps = seconds > 0 ? Math.round(600 / seconds) : 0;
+            LOG.info(String.format(java.util.Locale.ROOT,
+                    "Rendu OpenGL natif : %d frames, %d FPS (%.2f ms/frame)", count, fps, msPerFrame));
+        }
     }
 
     /** Render scale effectif du framebuffer GL du jeu (1.0 si l\'upscale Vulkan est inactif). */
@@ -363,6 +447,7 @@ public final class XalVulkan implements ClientModInitializer {
         }
         TriangleRenderer renderer = triangleRenderer;
         if (renderer == null) {
+            recordNativeFrame();
             return false;
         }
         try {
@@ -413,7 +498,7 @@ public final class XalVulkan implements ClientModInitializer {
 
     private static void recreateForSize(int width, int height) {
         VulkanContext currentContext = context;
-        if (currentContext == null) {
+        if (currentContext == null || surface == null) {
             return;
         }
         String mode = activeMode;
