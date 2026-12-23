@@ -21,6 +21,10 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Cache des pipelines Vulkan construits depuis les {@link RenderPipeline} de Blaze3D. */
 final class BlazePipelines {
+    private static final org.xaltar.xallib.log.XalLog LOG =
+            org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
+    private static int traced;
+
     private BlazePipelines() {
     }
 
@@ -93,11 +97,25 @@ final class BlazePipelines {
             pipelineLayout = out.get(0);
         }
         String label = source.getLocation().toString();
+        boolean trace = traced++ < 8;
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : pipeline " + label + " (samplers " + samplerNames.size()
+                    + ", uniforms " + uniformTypes.size() + ")");
+        }
         byte[] vertex = BlazeShaders.compile(label + ":v", true,
                 BlazeShaders.source(source.getVertexShader(), true), bindings, vertexLocations(source));
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : pipeline vertex SPIR-V ok (" + vertex.length + " octets)");
+        }
         byte[] fragment = BlazeShaders.compile(label + ":f", false,
                 BlazeShaders.source(source.getFragmentShader(), false), bindings, null);
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : pipeline fragment SPIR-V ok (" + fragment.length + " octets)");
+        }
         long handle = build(context, renderPass, pipelineLayout, source, vertex, fragment);
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : pipeline VkPipeline cree");
+        }
         Pipeline pipeline = new Pipeline(source, handle, pipelineLayout, setLayout,
                 Map.copyOf(bindings), samplerNames.size(), uniformTypes.size(),
                 List.copyOf(uniformTypes), colorFormat, depthFormat);

@@ -22,6 +22,8 @@ final class VkBlazeEncoder implements CommandEncoder {
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private int passCount;
+    private int traceUploads;
+    private int mipTrace;
     private int uploadCount;
     private int presentCount;
     private final VkBlazeDevice device;
@@ -662,10 +664,21 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Upload d'un bloc de pixels (RGBA8 ou RED8 serre) par buffer de staging. */
     private void upload(BlazeTextures.BlazeTexture texture, int mip, int layer, int x, int y, int width,
             int height, ByteBuffer pixels) {
+        boolean trace = traceUploads++ < 3;
         int bpp = texture.getFormat().pixelSize();
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : [1/6] staging " + width + "x" + height + " bpp " + bpp
+                    + " mips " + texture.getMipLevels());
+        }
         BlazeResources.BlazeBuffer staging = new BlazeResources.BlazeBuffer(context,
                 BlazeState.BUFFER_COPY_SRC, (long) width * height * bpp, pixels);
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : [2/6] frame");
+        }
         VkCommandBuffer buffer = frame();
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : [3/6] transition");
+        }
         transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         try (MemoryStack stack = stackPush()) {
             VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
@@ -677,51 +690,28 @@ final class VkBlazeEncoder implements CommandEncoder {
             vkCmdCopyBufferToImage(buffer, staging.buffer, texture.image,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
         }
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : [4/6] copie enregistree");
+        }
         graveyard.add(staging);
         if (graveyard.size() >= 64 && currentRenderPass == 0) {
+            if (trace) {
+                LOG.info("Blaze3D Vulkan : [4b] soumission du lot");
+            }
             submitAndWait();
         }
-        if (mip == 0 && texture.getMipLevels() > 1) {
-            generateMips(texture);
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : [5/6] pas de mipmaps auto (vanilla les upload)");
+        }
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : [6/6] transition finale");
         }
         int target = (texture.usage() & BlazeState.TEXTURE_BINDING) != 0
                 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
         transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, target);
-    }
-
-    /** Chaine de mipmaps par blits successifs (niveau 0 deja en TRANSFER_DST_OPTIMAL). */
-    private void generateMips(BlazeTextures.BlazeTexture texture) {
-        int mips = texture.getMipLevels();
-        int width = texture.getWidth(0);
-        int height = texture.getHeight(0);
-        barrier(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 1);
-        for (int level = 1; level < mips; level++) {
-            int previousWidth = width;
-            int previousHeight = height;
-            width = Math.max(1, width >> 1);
-            height = Math.max(1, height >> 1);
-            int w = width;
-            int h = height;
-            final int lvl = level;
-            try (MemoryStack stack = stackPush()) {
-                VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
-                blit.get(0).srcSubresource(s -> s.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                        .mipLevel(lvl - 1).baseArrayLayer(0).layerCount(1));
-                blit.get(0).srcOffsets().get(0).set(0, 0, 0);
-                blit.get(0).srcOffsets().get(1).set(previousWidth, previousHeight, 1);
-                blit.get(0).dstSubresource(s -> s.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                        .mipLevel(lvl).baseArrayLayer(0).layerCount(1));
-                blit.get(0).dstOffsets().get(0).set(0, 0, 0);
-                blit.get(0).dstOffsets().get(1).set(w, h, 1);
-                vkCmdBlitImage(frame(), texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                        texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_LINEAR);
-            }
-            barrier(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, level, 1);
+        if (trace) {
+            LOG.info("Blaze3D Vulkan : upload trace terminee");
         }
-        barrier(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_REMAINING_MIP_LEVELS);
     }
 
     @Override

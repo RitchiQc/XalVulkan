@@ -89,8 +89,10 @@ final class VkBlazeDevice implements GpuDevice {
     @Override
     public GpuTexture createTexture(String label, int usage, TextureFormat format,
             int width, int height, int depthOrLayers, int mipLevels) {
-        if (textureCount++ % 256 == 0) {
-            LOG.info("Blaze3D Vulkan : texture #" + textureCount + " " + label + " " + width + "x" + height);
+        int index = textureCount++;
+        if (index < 3 || index % 256 == 0) {
+            LOG.info("Blaze3D Vulkan : texture #" + (index + 1) + " " + label + " " + width + "x" + height
+                    + " " + format + " mips " + mipLevels + " usage " + usage);
         }
         return new BlazeTextures.BlazeTexture(context, usage, label, format,
                 width, height, depthOrLayers, mipLevels);
