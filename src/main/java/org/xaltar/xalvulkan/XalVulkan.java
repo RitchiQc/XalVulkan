@@ -186,7 +186,9 @@ public final class XalVulkan implements ClientModInitializer {
                     nativePresenter = NativeTexturedQuadPresenter.create(context, swapchain);
                     LOG.info("Natif (nativevk) : " + nativePresenter.describe());
                     LOG.info("Natif (nativevk) : boucle de présentation active (flipFrame intercepté,"
-                            + " damier 64x64 animé via staging → image dans la même soumission)");
+                            + " damier 64x64 défilant "
+                            + NativeTexturedQuadPresenter.PATTERN_PIXELS_PER_SECOND
+                            + " px/s via staging → image dans la même soumission)");
                 } else {
                     triangleRenderer = TriangleRenderer.create(context, swapchain);
                     LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
@@ -468,10 +470,12 @@ public final class XalVulkan implements ClientModInitializer {
             if (presenter != null) {
                 try {
                     long count = ++frameCount;
-                    presenter.renderAndPresent(NativeTexturedQuadPresenter.patternForFrame(count));
+                    int phase = NativeTexturedQuadPresenter.patternPhase(System.nanoTime() - frameStartNanos);
+                    presenter.renderAndPresent(NativeTexturedQuadPresenter.patternForPhase(phase));
                     if (count % 600 == 0) {
                         LOG.info("Natif (nativevk) : " + count
-                                + " frames présentées (texture 64x64 ré-uploadée par frame)");
+                                + " frames présentées (texture 64x64 ré-uploadée par frame, phase "
+                                + phase + "/" + NativeTexturedQuadPresenter.PATTERN_PHASES + ")");
                     }
                     return true;
                 } catch (Throwable error) {

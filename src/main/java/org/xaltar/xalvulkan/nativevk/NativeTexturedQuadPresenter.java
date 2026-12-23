@@ -51,6 +51,8 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
     public static final int TEXTURE_SIZE = 64;
     /** Le damier est périodique sur 16 px : 16 phases suffisent pour un défilement continu. */
     public static final int PATTERN_PHASES = 16;
+    /** Vitesse de défilement du damier de démonstration (pixels de texture par seconde). */
+    public static final int PATTERN_PIXELS_PER_SECOND = 32;
     private static final byte[][] PHASE_CACHE = new byte[PATTERN_PHASES][];
     private static final int VERTEX_STRIDE = 16;
 
@@ -261,13 +263,24 @@ public final class NativeTexturedQuadPresenter implements AutoCloseable {
         return pixels;
     }
 
-    /** Damier défilant d'une phase à la suivante : motif mis en cache (aucune allocation par frame). */
-    public static byte[] patternForFrame(long frame) {
-        int phase = (int) Math.floorMod(frame, (long) PATTERN_PHASES);
-        byte[] cached = PHASE_CACHE[phase];
+    /**
+     * Phase (0..15) du damier après {@code nanos} écoulées : cadencée sur le **temps**, pas sur
+     * le nombre de frames (à 1000 FPS présentés en immédiat, une phase par frame s'aliase et
+     * le damier paraît figé).
+     */
+    public static int patternPhase(long nanos) {
+        long elapsed = Math.max(0L, nanos);
+        long pixels = (elapsed * PATTERN_PIXELS_PER_SECOND) / 1_000_000_000L;
+        return (int) Math.floorMod(pixels, (long) PATTERN_PHASES);
+    }
+
+    /** Motif défilant pour une phase donnée : cache de 16 phases, zéro allocation par frame. */
+    public static byte[] patternForPhase(int phase) {
+        int index = Math.floorMod(phase, PATTERN_PHASES);
+        byte[] cached = PHASE_CACHE[index];
         if (cached == null) {
-            cached = patternPixels(TEXTURE_SIZE, phase);
-            PHASE_CACHE[phase] = cached;
+            cached = patternPixels(TEXTURE_SIZE, index);
+            PHASE_CACHE[index] = cached;
         }
         return cached;
     }

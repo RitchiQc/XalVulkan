@@ -1,4 +1,10 @@
 # Changelog
+## 0.15.7
+
+- **Défilement du damier visible (correctif)** : la phase était indexée sur le compteur de frames (`count % 16`) ; à ~1000 FPS présentés en mode `immediate`, un cycle de 16 phases durait ~16 ms, donc chaque image affichée à 60 Hz échantillonnait une phase quasi aléatoire → damier perçu **figé**. L'animation est désormais **cadencée sur le temps** : `patternPhase(nanos)` = `(nanos × 32 px/s) / 1 s mod 16` (`PATTERN_PIXELS_PER_SECOND = 32`), soit 1 px toutes les 31,25 ms, indépendamment du FPS. `patternForPhase(int)` sert le cache de 16 phases (zéro allocation par frame).
+- Logs : `Natif (nativevk) : boucle de présentation active (flipFrame intercepté, damier 64x64 défilant 32 px/s via staging → image dans la même soumission)` et, toutes les 600 frames, `… (texture 64x64 ré-uploadée par frame, phase N/16)` — la phase qui change d'un log à l'autre prouve la mise à jour par frame.
+- Tests : `textured_quad_pattern_scrolls_in_cached_phases` vérifie aussi le cadencement temporel (31,25 ms → 1 px, 250 ms → phase 8, 500 ms → retour phase 0, entrée négative bornée).
+
 ## 0.15.6
 
 - **Phase 1 — texture dynamique par frame** : `NativeTexturedQuadPresenter.renderAndPresent(byte[] rgba)` écrit le staging (mémoire hôte cohérente) puis, **dans la même soumission que le draw**, enchaîne `SHADER_READ_ONLY → TRANSFER_DST_OPTIMAL`, `vkCmdCopyBufferToImage` et le retour en `SHADER_READ_ONLY_OPTIMAL` avant le render pass — aucun `vkQueueWaitIdle` supplémentaire par frame. Barrières et région de copie factorisées (`textureBarrier`, `copyRegion`) et réutilisées par l'upload initial.

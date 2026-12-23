@@ -107,14 +107,22 @@ class NativeFoundationTest {
         assertArrayEquals(base, NativeTexturedQuadPresenter.patternPixels(16, -16));
 
         int size = NativeTexturedQuadPresenter.TEXTURE_SIZE;
-        byte[] phase0 = NativeTexturedQuadPresenter.patternForFrame(0);
+        byte[] phase0 = NativeTexturedQuadPresenter.patternForPhase(0);
         assertEquals(size * size * 4, phase0.length);
-        assertSame(phase0, NativeTexturedQuadPresenter.patternForFrame(NativeTexturedQuadPresenter.PATTERN_PHASES));
-        assertSame(phase0, NativeTexturedQuadPresenter.patternForFrame(0));
+        assertSame(phase0, NativeTexturedQuadPresenter.patternForPhase(NativeTexturedQuadPresenter.PATTERN_PHASES));
+        assertSame(phase0, NativeTexturedQuadPresenter.patternForPhase(-NativeTexturedQuadPresenter.PATTERN_PHASES));
         assertEquals((byte) 139, phase0[0]);
-        assertEquals((byte) 24, NativeTexturedQuadPresenter.patternForFrame(8)[0]);
-        assertSame(NativeTexturedQuadPresenter.patternForFrame(-3),
-                NativeTexturedQuadPresenter.patternForFrame(NativeTexturedQuadPresenter.PATTERN_PHASES - 3));
+        assertEquals((byte) 24, NativeTexturedQuadPresenter.patternForPhase(8)[0]);
+
+        // Défilement cadencé sur le temps : 32 px/s, période 16 px → 1 px toutes les 31,25 ms.
+        assertEquals(0, NativeTexturedQuadPresenter.patternPhase(0L));
+        assertEquals(0, NativeTexturedQuadPresenter.patternPhase(31_000_000L));
+        assertEquals(1, NativeTexturedQuadPresenter.patternPhase(31_250_000L));
+        assertEquals(8, NativeTexturedQuadPresenter.patternPhase(250_000_000L));
+        assertEquals(NativeTexturedQuadPresenter.PATTERN_PHASES - 1,
+                NativeTexturedQuadPresenter.patternPhase(468_750_000L));
+        assertEquals(0, NativeTexturedQuadPresenter.patternPhase(500_000_000L));
+        assertEquals(0, NativeTexturedQuadPresenter.patternPhase(-1L));
     }
 
     @Test
