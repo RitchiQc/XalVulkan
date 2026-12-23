@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,9 +14,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+import static org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+import static org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_FRAGMENT_BIT;
+import static org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_VERTEX_BIT;
 
 class NativeFoundationTest {
     @Test
@@ -74,6 +79,27 @@ class NativeFoundationTest {
         arena.reset();
         assertEquals(0, arena.allocate(1024, 1));
         assertEquals(-1, arena.allocate(1, 1));
+    }
+
+    @Test
+    void descriptor_pool_sizes_follow_bindings() {
+        List<NativeDescriptors.Binding> bindings = List.of(
+                new NativeDescriptors.Binding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+                new NativeDescriptors.Binding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT),
+                new NativeDescriptors.Binding(2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT));
+        Map<Integer, Integer> sizes = NativeDescriptors.poolSizes(bindings, 4);
+        assertEquals(8, sizes.get(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER));
+        assertEquals(4, sizes.get(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER));
+        assertEquals(2, sizes.size());
+        assertTrue(NativeDescriptors.poolSizes(List.of(), 2).isEmpty());
+    }
+
+    @Test
+    void native_triangle_vertices_are_packed_little_endian() {
+        byte[] bytes = NativeTrianglePresenter.vertexBytes();
+        assertEquals(60, bytes.length);
+        float first = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).getFloat(0);
+        assertEquals(-1.0f, first, 0.0001f);
     }
 
     @Test

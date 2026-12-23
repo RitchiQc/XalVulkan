@@ -6,6 +6,7 @@ import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryStack;
 import org.xaltar.xallib.log.XalLog;
 import org.xaltar.xalvulkan.nativevk.NativePipelines;
+import org.xaltar.xalvulkan.nativevk.NativeTrianglePresenter;
 import org.xaltar.xalvulkan.probe.ProbeReport;
 import org.xaltar.xalvulkan.probe.VulkanProbe;
 import org.xaltar.xalvulkan.vk.FrameCompositor;
@@ -37,6 +38,7 @@ public final class XalVulkan implements ClientModInitializer {
     private static volatile VkSurface surface;
     private static volatile Swapchain swapchain;
     private static volatile TriangleRenderer triangleRenderer;
+    private static volatile NativeTrianglePresenter nativePresenter;
     private static volatile FrameCompositor frameCompositor;
     private static volatile long windowHandle;
     private static volatile String activeMode = "";
@@ -179,10 +181,16 @@ public final class XalVulkan implements ClientModInitializer {
                 }
             } else if (frameDemo()) {
                 activeMode = MODE_FRAME;
-                triangleRenderer = TriangleRenderer.create(context, swapchain);
                 frameStartNanos = System.nanoTime();
-                LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
-                LOG.info("Rendu V3.1 : boucle de présentation active (flipFrame intercepté)");
+                if (nativeRequested()) {
+                    nativePresenter = NativeTrianglePresenter.create(context, swapchain);
+                    LOG.info("Natif (nativevk) : " + nativePresenter.describe());
+                    LOG.info("Natif (nativevk) : boucle de présentation active (flipFrame intercepté)");
+                } else {
+                    triangleRenderer = TriangleRenderer.create(context, swapchain);
+                    LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
+                    LOG.info("Rendu V3.1 : boucle de présentation active (flipFrame intercepté)");
+                }
             } else if (composeMode == ComposeMode.AUTO) {
                 LOG.info("Rendu V3.2 (auto) : flip OpenGL natif"
                         + (irisShadersActive()
@@ -455,6 +463,21 @@ public final class XalVulkan implements ClientModInitializer {
         }
         TriangleRenderer renderer = triangleRenderer;
         if (renderer == null) {
+            NativeTrianglePresenter presenter = nativePresenter;
+            if (presenter != null) {
+                try {
+                    presenter.renderAndPresent();
+                    long count = ++frameCount;
+                    if (count % 600 == 0) {
+                        LOG.info("Natif (nativevk) : " + count + " frames présentées");
+                    }
+                    return true;
+                } catch (Throwable error) {
+                    LOG.warn("Natif (nativevk) interrompu : " + describe(error));
+                    nativePresenter = null;
+                    return false;
+                }
+            }
             recordNativeFrame();
             return false;
         }
@@ -520,6 +543,10 @@ public final class XalVulkan implements ClientModInitializer {
                 triangleRenderer.close();
                 triangleRenderer = null;
             }
+            if (nativePresenter != null) {
+                nativePresenter.close();
+                nativePresenter = null;
+            }
             if (swapchain != null) {
                 swapchain.close();
                 swapchain = null;
@@ -531,8 +558,13 @@ public final class XalVulkan implements ClientModInitializer {
                 frameCompositor = FrameCompositor.create(currentContext, swapchain, renderScale(), renderSharpen());
                 LOG.info("Rendu V3.2 : " + frameCompositor.describe());
             } else if (MODE_FRAME.equals(mode)) {
-                triangleRenderer = TriangleRenderer.create(currentContext, swapchain);
-                LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
+                if (nativeRequested()) {
+                    nativePresenter = NativeTrianglePresenter.create(currentContext, swapchain);
+                    LOG.info("Natif (nativevk) : " + nativePresenter.describe());
+                } else {
+                    triangleRenderer = TriangleRenderer.create(currentContext, swapchain);
+                    LOG.info("Rendu V3.1 : " + triangleRenderer.describe());
+                }
             }
         } catch (Throwable error) {
             LOG.warn("Redimensionnement impossible : " + describe(error));

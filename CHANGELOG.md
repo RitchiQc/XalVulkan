@@ -1,4 +1,10 @@
 # Changelog
+## 0.15.4
+
+- **Phase 1 — descripteurs natifs (`NativeDescriptors`)** : layout de set (`Binding`, `createSetLayout`), pool dimensionné depuis les bindings (`poolSizes`, `createPool`), allocation (`allocateSets`), écriture `COMBINED_IMAGE_SAMPLER` (`writeImageSampler`). Tests `descriptor_pool_sizes_follow_bindings`.
+- **Phase 1 — premier rendu natif présenté (`NativeTrianglePresenter`)** : triangle plein écran dégradé tiré d'un **buffer de sommets** (`VertexLayout` FLOAT2+FLOAT3 + `NativeResources` + `NativePipelines`), rendu dans l'image de swapchain et présenté (`vkQueuePresentKHR`). Activé par `-Dxalvulkan.native=true -Dxalvulkan.frame=true` (remplace le démo `TriangleRenderer` dans ce cas) : valide la chaîne native complète (vertex buffer → pipeline → render pass → submit → present) de bout en bout, recréée au redimensionnement.
+- Logs : `Natif (nativevk) : natif (nativevk) : 1 pipeline, N framebuffers, …` et `Natif (nativevk) : N frames présentées`.
+
 ## 0.15.3
 
 - **`compose=auto` ne compose plus en 1:1** : la composition 1:1 n'apporte rien à l'image et coûte `lecture + Vulkan` ≈ 0,45–0,55 ms/frame (profil Spark : 58 % du render thread déjà bloqué dans `glfwSwapBuffers`). En `auto`, la composition n'est plus activée que si `XALVULKAN_SCALE < 1` (upscale) ; les shaderpacks Iris restent en **flip OpenGL natif** (`Rendu V3.2 (auto) : flip OpenGL natif (shaderpack Iris actif, composition 1:1 inutile…)`).
