@@ -69,6 +69,15 @@ final class BlazePipelines {
             uniformTypes.add(uniform.type());
             descriptorTypes.add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
         }
+        String vertexSource = BlazeShaders.source(source.getVertexShader(), true);
+        String fragmentSource = BlazeShaders.source(source.getFragmentShader(), false);
+        for (String block : BlazeShaders.uniformBlocks(vertexSource + "\n" + fragmentSource)) {
+            if (!bindings.containsKey(block)) {
+                bindings.put(block, index++);
+                uniformTypes.add(UniformType.UNIFORM_BUFFER);
+                descriptorTypes.add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+            }
+        }
         long setLayout;
         long pipelineLayout;
         VkDevice device = context.device();
@@ -102,14 +111,12 @@ final class BlazePipelines {
             LOG.info("Blaze3D Vulkan : pipeline " + label + " (samplers " + samplerNames.size()
                     + ", uniforms " + uniformTypes.size() + ")");
         }
-        String vertexSource = BlazeShaders.source(source.getVertexShader(), true);
         byte[] vertex = BlazeShaders.compile(label + ":v", true, vertexSource, bindings,
                 vertexLocations(source));
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline vertex SPIR-V ok (" + vertex.length + " octets)");
         }
-        byte[] fragment = BlazeShaders.compile(label + ":f", false,
-                BlazeShaders.source(source.getFragmentShader(), false), bindings,
+        byte[] fragment = BlazeShaders.compile(label + ":f", false, fragmentSource, bindings,
                 BlazeShaders.outputLocations(vertexSource));
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline fragment SPIR-V ok (" + fragment.length + " octets)");
@@ -182,7 +189,7 @@ final class BlazePipelines {
                         .polygonMode(BlazeState.polygonMode(source.getPolygonMode().name(),
                                 BlazeFeatures.wireframe))
                         .cullMode(BlazeState.cullMode(source.isCull()))
-                        .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE).lineWidth(1.0f);
+                        .frontFace(VK_FRONT_FACE_CLOCKWISE).lineWidth(1.0f);
                 var multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
                         .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);

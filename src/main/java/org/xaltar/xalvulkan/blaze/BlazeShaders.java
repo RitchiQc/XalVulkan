@@ -46,7 +46,65 @@ final class BlazeShaders {
         if (text == null) {
             throw new IllegalStateException("shader introuvable : " + id);
         }
-        return text;
+        return resolveImports(text, 0);
+    }
+
+    private static final Pattern IMPORT = Pattern.compile(
+            "(?m)^[ \\t]*#moj_import[ \\t]+<([A-Za-z0-9_.-]+):([A-Za-z0-9_./-]+)>[ \\t]*");
+
+    /** Remplace les {@code #moj_import <ns:chemin>} par le contenu de l'include (sans sa ligne #version). */
+    static String resolveImports(String glsl, int depth) {
+        if (depth > 4 || !glsl.contains("#moj_import")) {
+            return glsl;
+        }
+        Matcher matcher = IMPORT.matcher(glsl);
+        StringBuilder builder = new StringBuilder();
+        while (matcher.find()) {
+            String included = include(matcher.group(1), matcher.group(2));
+            matcher.appendReplacement(builder, Matcher.quoteReplacement(resolveImports(included, depth + 1)));
+        }
+        matcher.appendTail(builder);
+        return builder.toString();
+    }
+
+    private static String include(String namespace, String path) {
+        try {
+            net.minecraft.server.packs.resources.ResourceManager resources =
+                    net.minecraft.client.Minecraft.getInstance().getResourceManager();
+            if (resources == null) {
+                return "";
+            }
+            net.minecraft.resources.Identifier file = net.minecraft.resources.Identifier
+                    .fromNamespaceAndPath(namespace, "shaders/include/" + path);
+            java.util.Optional<net.minecraft.server.packs.resources.Resource> resource =
+                    resources.getResource(file);
+            if (resource.isEmpty()) {
+                return "";
+            }
+            StringBuilder text = new StringBuilder();
+            try (java.io.BufferedReader reader = resource.get().openAsReader()) {
+                char[] buffer = new char[4096];
+                int read;
+                while ((read = reader.read(buffer)) >= 0) {
+                    text.append(buffer, 0, read);
+                }
+            }
+            return text.toString().replaceAll("(?m)^[ \\t]*#version[^\\n]*\\n?", "");
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static final Pattern UNIFORM_BLOCK_NAME = Pattern.compile("\\buniform\\s+(\\w+)\\s*\\{");
+
+    /** Noms des blocs uniform declares dans un ou plusieurs shaders (ex : Globals). */
+    static java.util.Set<String> uniformBlocks(String glsl) {
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        Matcher matcher = UNIFORM_BLOCK_NAME.matcher(glsl);
+        while (matcher.find()) {
+            names.add(matcher.group(1));
+        }
+        return names;
     }
 
     static byte[] compile(String key, boolean vertex, String glsl,
