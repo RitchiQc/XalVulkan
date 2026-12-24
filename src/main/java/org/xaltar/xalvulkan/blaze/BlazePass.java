@@ -194,6 +194,8 @@ final class BlazePass implements RenderPass {
             dynDump = readFloats(buffer, slice.offset(), slice.length(), 40);
         } else if (name.equals("Fog")) {
             fogDump = readFloats(buffer, slice.offset(), slice.length(), 12);
+        } else if (name.equals("Lighting")) {
+            lightDump = readFloats(buffer, slice.offset(), slice.length(), 8);
         }
         dumpUbo(name, buffer, slice.offset(), slice.length());
         dirty = true;
@@ -202,6 +204,9 @@ final class BlazePass implements RenderPass {
     private float[] projDump;
     private float[] dynDump;
     private float[] fogDump;
+    private float[] lightDump;
+    private static final String PIPE_DUMP = System.getenv("XALVULKAN_BLAZE_DUMPPIPE");
+    private int pipeDumpCount;
 
     private static float[] readFloats(BlazeResources.BlazeBuffer buffer, long offset, long length, int count) {
         if (buffer.view == null) {
@@ -484,7 +489,63 @@ final class BlazePass implements RenderPass {
             } catch (Exception ignored) {
             }
         }
+        if (PIPE_DUMP != null && lastVertex != null && matchesPipeDump(locSeq)) {
+            Integer seen = pipeDumpSeen.get(locSeq);
+            if (seen == null || seen < 3) {
+                pipeDumpSeen.put(locSeq, (seen == null ? 0 : seen) + 1);
+                dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
+            }
+        }
         vkCmdDrawIndexed(cmd, indexCount, Math.max(1, instanceCount), firstIndex, baseVertex, 0);
+    }
+
+    private static final Map<String, Integer> pipeDumpSeen = new HashMap<>();
+
+    private boolean matchesPipeDump(String locSeq) {
+        for (String part : PIPE_DUMP.split(",")) {
+            if (!part.isBlank() && locSeq.contains(part.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Dump cible (XALVULKAN_BLAZE_DUMPPIPE=lines,item_entity) : vertices, UV2, lumiere, matrices, samplers. */
+    private void dumpPipe(String locSeq, int baseVertex, int firstIndex, int indexCount) {
+        try {
+            StringBuilder sb = new StringBuilder("PIPEDUMP " + locSeq + " target=" + targetLabel
+                    + " n=" + indexCount + " fi=" + firstIndex + " bv=" + baseVertex
+                    + " views=" + views.keySet() + " uniforms=" + uniforms.keySet()
+                    + " stride=" + pipeline.source().getVertexFormat().getVertexSize()
+                    + " elements=" + pipeline.source().getVertexFormat().getElementAttributeNames());
+            sb.append(System.lineSeparator()).append("   LIGHT " + fmt(lightDump, 8)
+                    + " PROJ " + fmt(projDump, 16) + " MV " + fmt(dynDump, 16) + " FOG " + fmt(fogDump, 10));
+            if (lastIndex != null) {
+                java.nio.ByteBuffer id = lastIndex.view.duplicate();
+                id.order(java.nio.ByteOrder.nativeOrder());
+                java.nio.ByteBuffer vd = lastVertex.view.duplicate();
+                vd.order(java.nio.ByteOrder.nativeOrder());
+                int stride = Math.max(1, pipeline.source().getVertexFormat().getVertexSize());
+                for (int k = 0; k < Math.min(8, indexCount); k++) {
+                    int idx = indexBytes == 2 ? (id.getShort(firstIndex * 2 + k * 2) & 0xFFFF)
+                            : id.getInt(firstIndex * 4 + k * 4);
+                    int v = (idx + baseVertex) * stride;
+                    if (v + 12 > vd.capacity()) {
+                        sb.append(System.lineSeparator()).append("   v[" + k + "] idx " + idx
+                                + " hors buffer (" + v + "/" + vd.capacity() + ")");
+                        continue;
+                    }
+                    sb.append(System.lineSeparator()).append(String.format(
+                            "   v[%d] idx %d pos(%.3f, %.3f, %.3f) buf %d",
+                            k, idx, vd.getFloat(v), vd.getFloat(v + 4), vd.getFloat(v + 8), vd.capacity()));
+                }
+            }
+            java.nio.file.Files.writeString(java.nio.file.Path.of(
+                    System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
+                    sb + System.lineSeparator(),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

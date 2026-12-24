@@ -153,14 +153,42 @@ public final class BlazeState {
                 case 3 -> VK_FORMAT_R32G32B32_SFLOAT;
                 default -> VK_FORMAT_R32G32B32A32_SFLOAT;
             };
-            case UBYTE -> count == 4 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8_UNORM;
-            case BYTE -> count == 4 ? VK_FORMAT_R8G8B8A8_SNORM : VK_FORMAT_R8_SNORM;
-            case USHORT -> count == 4 ? VK_FORMAT_R16G16B16A16_UINT
-                    : count == 2 ? VK_FORMAT_R16G16_UINT : VK_FORMAT_R16_UINT;
-            case SHORT -> count == 4 ? VK_FORMAT_R16G16B16A16_SINT
-                    : count == 2 ? VK_FORMAT_R16G16_SINT : VK_FORMAT_R16_SINT;
-            case UINT -> count == 1 ? VK_FORMAT_R32_UINT : VK_FORMAT_R32G32B32A32_UINT;
-            case INT -> count == 1 ? VK_FORMAT_R32_SINT : VK_FORMAT_R32G32B32A32_SINT;
+            case UBYTE -> switch (count) {
+                case 1 -> VK_FORMAT_R8_UNORM;
+                case 2 -> VK_FORMAT_R8G8_UNORM;
+                case 3 -> VK_FORMAT_R8G8B8_UNORM;
+                default -> VK_FORMAT_R8G8B8A8_UNORM;
+            };
+            case BYTE -> switch (count) {
+                case 1 -> VK_FORMAT_R8_SNORM;
+                case 2 -> VK_FORMAT_R8G8_SNORM;
+                case 3 -> VK_FORMAT_R8G8B8_SNORM;
+                default -> VK_FORMAT_R8G8B8A8_SNORM;
+            };
+            case USHORT -> switch (count) {
+                case 1 -> VK_FORMAT_R16_UINT;
+                case 2 -> VK_FORMAT_R16G16_UINT;
+                case 3 -> VK_FORMAT_R16G16B16_UINT;
+                default -> VK_FORMAT_R16G16B16A16_UINT;
+            };
+            case SHORT -> switch (count) {
+                case 1 -> VK_FORMAT_R16_SINT;
+                case 2 -> VK_FORMAT_R16G16_SINT;
+                case 3 -> VK_FORMAT_R16G16B16_SINT;
+                default -> VK_FORMAT_R16G16B16A16_SINT;
+            };
+            case UINT -> switch (count) {
+                case 1 -> VK_FORMAT_R32_UINT;
+                case 2 -> VK_FORMAT_R32G32_UINT;
+                case 3 -> VK_FORMAT_R32G32B32_UINT;
+                default -> VK_FORMAT_R32G32B32A32_UINT;
+            };
+            case INT -> switch (count) {
+                case 1 -> VK_FORMAT_R32_SINT;
+                case 2 -> VK_FORMAT_R32G32_SINT;
+                case 3 -> VK_FORMAT_R32G32B32_SINT;
+                default -> VK_FORMAT_R32G32B32A32_SINT;
+            };
         };
     }
 }
