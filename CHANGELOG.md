@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.40 (Phase 2.2 - FIX inventaire creatif : re-snapshot des buffers mappes a chaque bind)
+
+- **Resultat du dump 0.19.39** : `shadow=true` sur les draws GUI et les `QUADS` lus depuis le shadow sont les bons (36 quads, UV correctes) — mais la frame montre toujours 2 icones. Explication : le jeu obtient **une seule fois** la vue mappee (`mapBuffer`) puis **ecrit directement dedans** pour tous les lots suivants, sans rappeler `mapBuffer` → mon invalidation ne se declenchait qu'au 1er map → le **shadow de l'index buffer** restait fige sur son etat du 1er bind (~12 indices ecrits = 2 quads), les quads suivants lisant des indices nuls.
+- **Correctif** : `VkBlazeEncoder.mappedBuffers` retient les buffers deja passes par `mapBuffer` ; `BlazePass.setVertexBuffer` / `setIndexBuffer` re-snapshottent **systematiquement** (`enc.shadowNow`) tout buffer mappe avant de binder — le shadow reflete donc le contenu exact au moment du draw. Cout : copie de `size()` (~9 Ko pour le buffer immediat GUI) par bind, negligeable ; les gros buffers de chunks (jamais mappes) ne sont pas concernes.
+
 ## 0.19.39 (Phase 2.2 - FIX inventaire creatif : shadow des buffers ecrits par mapping)
 
 - **Cause racine de l'inventaire** : le dump 0.19.38 montre `shadow=false` pour les draws `gui_textured_premultiplied_alpha` (les icones), alors que les passes de l'atlas ont `shadow=true`. Le buffer immediat du GUI est ecrit par **mapping** (`mapBuffer`), pas par `writeToBuffer` → aucun snapshot n'etait pris → le GPU lisait le contenu **relu plus tard dans la frame** (le meme buffer est reecrit pour les sprites suivants) → seuls ~2 quads sur 36 correspondaient (slot 0 et 1 visibles, slots 2..8 vides dans `xal-frame.raw`).

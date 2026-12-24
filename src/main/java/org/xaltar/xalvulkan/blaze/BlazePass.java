@@ -312,6 +312,9 @@ final class BlazePass implements RenderPass {
             return;
         }
         lastVertex = blaze;
+        if (enc.wasMapped(blaze.buffer)) {
+            enc.shadowNow(blaze);
+        }
         long[] shadow = enc.vertexShadow(blaze.buffer);
         if (shadow == null) {
             enc.shadowNow(blaze);
@@ -345,6 +348,9 @@ final class BlazePass implements RenderPass {
         if (!(buffer instanceof BlazeResources.BlazeBuffer blaze)) {
             Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
             return;
+        }
+        if (enc.wasMapped(blaze.buffer)) {
+            enc.shadowNow(blaze);
         }
         long[] shadow = enc.vertexShadow(blaze.buffer);
         if (shadow == null) {

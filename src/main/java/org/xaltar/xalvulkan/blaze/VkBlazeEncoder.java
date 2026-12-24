@@ -930,6 +930,12 @@ final class VkBlazeEncoder implements CommandEncoder {
     private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;
     private final Map<Long, long[]> vertexShadow = new HashMap<>();
     private final Map<Long, java.nio.ByteBuffer> vertexShadowViews = new HashMap<>();
+    private final java.util.Set<Long> mappedBuffers = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /** Vrai si ce buffer a deja ete ecrit par mapping : son contenu peut changer sans writeToBuffer. */
+    boolean wasMapped(long buffer) {
+        return mappedBuffers.contains(buffer);
+    }
 
     /**
      * Copie l'etat du buffer dans l'arene de la frame : le jeu reecrit le meme buffer "immediate" pour chaque
@@ -1010,6 +1016,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         ByteBuffer view = buffer.view.duplicate();
         view.order(java.nio.ByteOrder.nativeOrder());
+        mappedBuffers.add(buffer.buffer);
         vertexShadow.remove(buffer.buffer);
         vertexShadowViews.remove(buffer.buffer);
         int offset = (int) slice.offset();
