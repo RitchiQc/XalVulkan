@@ -136,13 +136,18 @@ public final class SodiumVkTerrains {
         ensureSkeleton(context);
         int colorFormat = color.texture.vkFormat;
         int depthFormat = depth.texture.vkFormat;
-        RenderPass raw = encoder.beginCustomPass(colorView, depthView);
+        encoder.lockFrame();
         try {
-            int serial = encoder.frameSerial();
             encoder.transition(atlas.texture.image, atlas.texture.aspect,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             encoder.transition(light.texture.image, light.texture.aspect,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } finally {
+            encoder.unlockFrame();
+        }
+        RenderPass raw = encoder.beginCustomPass(colorView, depthView);
+        try {
+            int serial = encoder.frameSerial();
             VkCommandBuffer cmd = encoder.commandBuffer();
             long pipeline = pipeline(context, encoder.currentRenderPassHandle(), colorFormat,
                     depthFormat, pass.getPipeline());
@@ -541,7 +546,14 @@ public final class SodiumVkTerrains {
 
     private static String vertexSource() {
         if (vertexSource == null) {
-            vertexSource = load("terrain.vsh");
+            String source = load("terrain.vsh");
+            if (BlazeFeatures.zRemap) {
+                source = source.replace(
+                        "gl_Position = u_Globals.Projection * u_Globals.ModelView * vec4(position, 1.0);",
+                        "gl_Position = u_Globals.Projection * u_Globals.ModelView * vec4(position, 1.0);\n"
+                                + "    gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5;");
+            }
+            vertexSource = source;
         }
         return vertexSource;
     }

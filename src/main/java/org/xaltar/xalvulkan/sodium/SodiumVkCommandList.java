@@ -48,21 +48,27 @@ public final class SodiumVkCommandList implements CommandList {
 
     private static void write(GlBuffer buffer, long offset, ByteBuffer data) {
         GpuBuffer gpu = buffer(buffer);
-        if (gpu == null || data == null) {
+        ByteBuffer view = gpu == null ? null : BlazeVulkanBridge.mappedView(gpu);
+        if (view == null || data == null) {
             return;
         }
-        ByteBuffer view = BlazeVulkanBridge.mappedView(gpu);
-        if (view == null) {
-            return;
-        }
-        ByteBuffer src = data.duplicate();
         int available = Math.max(0, view.capacity() - (int) offset);
-        if (src.remaining() > available) {
-            src.limit(src.position() + available);
+        int length = Math.min(data.remaining(), available);
+        if (length <= 0) {
+            return;
         }
-        view.position((int) offset);
-        view.put(src);
-        view.position(0);
+        if (data.isDirect()) {
+            ByteBuffer src = data.duplicate();
+            src.limit(src.position() + length);
+            MemoryUtil.memCopy(MemoryUtil.memAddress(src), MemoryUtil.memAddress(view, (int) offset),
+                    length);
+        } else {
+            ByteBuffer dst = view.duplicate();
+            dst.position((int) offset);
+            ByteBuffer src = data.duplicate();
+            src.limit(src.position() + length);
+            dst.put(src);
+        }
     }
 
     @Override
@@ -72,13 +78,21 @@ public final class SodiumVkCommandList implements CommandList {
 
     @Override
     public GlImmutableBuffer createImmutableBuffer(long bufferSize, EnumBitField<GlBufferStorageFlags> flags) {
-        throw glOnly();
+        GlImmutableBuffer buffer = new GlImmutableBuffer(flags);
+        if (bufferSize > 0L) {
+            ((SodiumVkBuffer) buffer).xalvulkan$buffer(
+                    BlazeVulkanBridge.createBuffer("Sodium", bufferSize, USAGE));
+        }
+        return buffer;
     }
 
     @Override
     public void allocateStorage(GlMutableBuffer buffer, long bufferSize, GlBufferUsage usage) {
-        release(buffer);
-        if (bufferSize > 0L) {
+        GpuBuffer current = buffer(buffer);
+        if (bufferSize <= 0L) {
+            release(buffer);
+        } else if (current == null || current.size() < bufferSize) {
+            release(buffer);
             ((SodiumVkBuffer) buffer).xalvulkan$buffer(
                     BlazeVulkanBridge.createBuffer("Sodium", bufferSize, USAGE));
         }
@@ -93,27 +107,27 @@ public final class SodiumVkCommandList implements CommandList {
 
     @Override
     public void uploadDataToOffset(GlMutableBuffer buffer, int offset, long pointer, int size) {
-        write(buffer, offset, MemoryUtil.memByteBuffer(pointer, size));
+        GpuBuffer gpu = buffer(buffer);
+        ByteBuffer view = gpu == null ? null : BlazeVulkanBridge.mappedView(gpu);
+        if (view == null || pointer == 0L || size <= 0 || offset < 0
+                || offset + size > view.capacity()) {
+            return;
+        }
+        MemoryUtil.memCopy(pointer, MemoryUtil.memAddress(view, offset), size);
     }
 
     @Override
     public void copyBufferSubData(GlBuffer src, GlBuffer dst, long readOffset, long writeOffset, long bytes) {
         GpuBuffer source = buffer(src);
         GpuBuffer target = buffer(dst);
-        if (source == null || target == null) {
+        ByteBuffer sv = source == null ? null : BlazeVulkanBridge.mappedView(source);
+        ByteBuffer dv = target == null ? null : BlazeVulkanBridge.mappedView(target);
+        if (sv == null || dv == null || bytes <= 0L || readOffset < 0L || writeOffset < 0L
+                || readOffset + bytes > sv.capacity() || writeOffset + bytes > dv.capacity()) {
             return;
         }
-        ByteBuffer sv = BlazeVulkanBridge.mappedView(source);
-        ByteBuffer dv = BlazeVulkanBridge.mappedView(target);
-        if (sv == null || dv == null) {
-            return;
-        }
-        ByteBuffer copy = sv.duplicate();
-        copy.position((int) readOffset);
-        copy.limit((int) Math.min(sv.capacity(), readOffset + bytes));
-        dv.position((int) writeOffset);
-        dv.put(copy);
-        dv.position(0);
+        MemoryUtil.memCopy(MemoryUtil.memAddress(sv, (int) readOffset),
+                MemoryUtil.memAddress(dv, (int) writeOffset), bytes);
     }
 
     @Override
@@ -124,25 +138,33 @@ public final class SodiumVkCommandList implements CommandList {
 
     @Override
     public GlBufferMapping mapBuffer(GlBuffer buffer, long offset, long length, EnumBitField<GlBufferMapFlags> flags) {
-        if (offset != 0L || flags.contains(GlBufferMapFlags.READ)) {
-            throw new UnsupportedOperationException("Sodium/XalVulkan : seul le mapping d ecriture complet est supporte");
+        ByteBuffer base = BlazeVulkanBridge.mappedView(buffer(buffer));
+        if (base == null) {
+            throw glOnly();
         }
-        GlBufferMapping mapping = new GlBufferMapping(buffer, MemoryUtil.memAlloc((int) length));
+        int start = (int) offset;
+        int end = (int) Math.min(base.capacity(), offset + length);
+        if (start < 0 || end < start) {
+            throw new IllegalArgumentException("Sodium/XalVulkan : mapping hors buffer");
+        }
+        ByteBuffer view = base.duplicate();
+        view.position(start);
+        view.limit(end);
+        GlBufferMapping mapping = new GlBufferMapping(buffer, view.slice());
         buffer.setActiveMapping(mapping);
         return mapping;
     }
 
     @Override
     public void unmap(GlBufferMapping map) {
-        ByteBuffer data = map.getMemoryBuffer();
-        GlBuffer buffer = map.getBufferObject();
-        try {
-            write(buffer, 0L, data);
-        } finally {
-            MemoryUtil.memFree(data);
-            buffer.setActiveMapping(null);
-            map.dispose();
+        if (map == null) {
+            return;
         }
+        GlBuffer buffer = map.getBufferObject();
+        if (buffer.getActiveMapping() == map) {
+            buffer.setActiveMapping(null);
+        }
+        map.dispose();
     }
 
     @Override

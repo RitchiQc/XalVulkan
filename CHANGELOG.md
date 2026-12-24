@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.64 (FIX crash a l'entree dans le monde : staging buffers mappes de Sodium sur Vulkan)
+
+- **Cause** : Sodium 0.8.12 cree ses buffers de transfert via `MappedStagingBuffer` (`CommandList.createImmutableBuffer` + `mapBuffer` avec flags persistants) et `GlBufferStreamer` (memes appels) ; notre `SodiumVkCommandList` jetait `Appel OpenGL-only de Sodium atteint sur le backend Vulkan` des le `RenderRegionManager.<init>` -> crash a la connexion au monde.
+- **`createImmutableBuffer`** : alloue un buffer Vulkan hote (usage vertex/index/uniform/copie) et l'attache au `GlImmutableBuffer` via `SodiumVkBuffer`.
+- **`mapBuffer` / `unmap`** : le mapping est desormais une **vue directe** (zero copie) sur la memoire hote coherente du buffer Vulkan (`BlazeVulkanBridge.mappedView`), decoupee a `[offset, offset+longueur)`. Plus d'allocation `memAlloc`/`memFree` par mapping ; `unmap` ne fait que detacher le mapping.
+- **Copies et uploads** : `copyBufferSubData`, `uploadData`, `uploadDataToOffset` passent par `MemoryUtil.memCopy` sur les adresses natives (rapide, sans toucher aux positions des `ByteBuffer`) ; `allocateStorage` reutilise le buffer Vulkan existant si sa taille suffit (evite de recreer un buffer a chaque upload du staging de repli).
+- **Rendu terrain** : les transitions de layout de l'atlas et de la lightmap sont faites **avant** `beginCustomPass` (une transition d'image est interdite a l'interieur d'une render pass Vulkan).
+- Toujours en opt-in : `-Dxalvulkan.blaze=vulkan -Dxalvulkan.blaze.sodium` (ou `-Dxalvulkan.blaze=force`).
+- **Profondeur** : le shader de terrain applique le remap de profondeur OpenGL [-1,1] -> Vulkan [0,1] (gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5, comme BlazeShaders pour les pipelines vanilla, conditionne a BlazeFeatures.zRemap).
+
 ## 0.19.63 (FIX : `-Dxalvulkan.blaze=force` etait ignore, le jeu restait en OpenGL)
 
 - **Cause** : `Blaze.detectMode()` n acceptait que `auto`, `true|on|1` et `vulkan` ; la valeur `force` retombait sur `null` -> `REQUESTED=false` -> aucun backend Vulkan installe, `-Dxalvulkan.blaze.sodium` restait donc sans effet (jeu en OpenGL, ~1350 FPS).

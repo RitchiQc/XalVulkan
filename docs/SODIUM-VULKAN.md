@@ -5,6 +5,13 @@ sans forker Sodium (approche mixins, comme Polyfrost/Polydium). Reference de lic
 (pas de copie de code, on reimplemente). Blueprint public : Polydium `vulkan/sodium/SodiumVulkan.java` (483 lignes) +
 15 mixins `mixin/client/perf/sodium/vulkan/*`.
 
+## Deja en place (0.19.64)
+- `SodiumVkCommandList` : `createImmutableBuffer` (buffer Vulkan hote attache au `GlImmutableBuffer`) et `mapBuffer` en **vue directe** sur la memoire hote coherente du buffer (`BlazeVulkanBridge.mappedView`, decoupee a `[offset, offset+longueur)`), sans `memAlloc`/`memFree` ; `unmap` detache seulement le mapping.
+- Necessaire pour `MappedStagingBuffer` (16 Mo persistants, `mapBuffer` PERSISTENT|INVALIDATE_BUFFER|WRITE|EXPLICIT_FLUSH) et `GlBufferStreamer` (par region) de Sodium 0.8.12 : leur construction lancait `glOnly()` au `RenderRegionManager.<init>` -> crash a l'entree dans le monde.
+- `copyBufferSubData` / `uploadData` / `uploadDataToOffset` : `MemoryUtil.memCopy` sur les adresses natives (pas de mutation de position des `ByteBuffer`, chevauchement gere) ; `allocateStorage` reutilise le buffer existant s'il est assez grand (staging de repli).
+- `SodiumVkTerrains` : transitions de layout atlas/lightmap effectuees avant `beginCustomPass` (barriere d'image interdite dans une render pass).
+- SodiumVkTerrains : remap de profondeur GL [-1,1] -> Vulkan [0,1] injecte dans 	errain.vsh quand BlazeFeatures.zRemap (defaut vrai).
+
 ## Deja en place (0.19.61)
 - SodiumVkTerrains (package org.xaltar.xalvulkan.blaze) : renderer de terrain Vulkan complet (1.21.11, compileOnly Sodium) :
   - pipeline par (render pass, formats, RenderPipeline de la passe) — vertex input = CompactChunkVertex (stride 20 : R32G32_UINT @0, R8G8B8A8_UNORM @8, R16G16_UINT @12, R8G8B8A8_UINT @16), push constant 16 octets par region (origin - camera, w = cutout), VK_DYNAMIC_STATE_VIEWPORT/SCISSOR.
