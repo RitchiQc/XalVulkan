@@ -391,6 +391,27 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    long attachmentViewFor(BlazeTextures.BlazeTexture texture) {
+        long key = texture.image * 31L;
+        Long existing = attachmentViews.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        try (MemoryStack stack = stackPush()) {
+            VkImageViewCreateInfo info = VkImageViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                    .image(texture.image)
+                    .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                    .format(texture.vkFormat)
+                    .subresourceRange(r -> r.aspectMask(texture.aspect).baseMipLevel(0)
+                            .levelCount(1).baseArrayLayer(0).layerCount(1));
+            LongBuffer out = stack.mallocLong(1);
+            BlazeResources.check(vkCreateImageView(vk, info, null, out), "vkCreateImageView (blaze region)");
+            attachmentViews.put(key, out.get(0));
+            return out.get(0);
+        }
+    }
+
     long framebuffer(long renderPass, long colorView, long depthView, int width, int height) {
         FbKey key = new FbKey(renderPass, colorView, depthView, width, height);
         Long existing = framebuffers.get(key);
@@ -895,8 +916,68 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public void clearColorAndDepthTextures(GpuTexture color, int colorValue, GpuTexture depth, double depthValue,
             int x, int y, int width, int height) {
-        clearColorTexture(color, colorValue);
-        clearDepthTexture(depth, depthValue);
+        if (!(color instanceof BlazeTextures.BlazeTexture ct)
+                || (depth != null && !(depth instanceof BlazeTextures.BlazeTexture))) {
+            clearColorTexture(color, colorValue);
+            clearDepthTexture(depth, depthValue);
+            return;
+        }
+        int texW = ct.getWidth(0);
+        int texH = ct.getHeight(0);
+        if (x <= 0 && y <= 0 && width >= texW && height >= texH) {
+            clearColorTexture(color, colorValue);
+            clearDepthTexture(depth, depthValue);
+            return;
+        }
+        BlazeTextures.BlazeTexture dt = (BlazeTextures.BlazeTexture) depth;
+        lockFrame();
+        try {
+            if (currentRenderPass != 0) {
+                return;
+            }
+            Blaze.trace("clear region " + ct.getLabel() + " " + x + "," + y + " " + width + "x" + height);
+            int depthFormat = dt == null ? 0 : dt.vkFormat;
+            long renderPass = renderPassFor(ct.vkFormat, depthFormat);
+            VkCommandBuffer buffer = frame();
+            transition(ct.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            long depthAttachment = 0L;
+            if (dt != null) {
+                transition(dt.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+                depthAttachment = attachmentViewFor(dt);
+            }
+            long fb = framebuffer(renderPass, attachmentViewFor(ct), depthAttachment, texW, texH);
+            int yVk = Math.max(0, Math.min(texH - height, texH - height - y));
+            try (MemoryStack stack = stackPush()) {
+                VkRect2D.Buffer full = VkRect2D.calloc(1, stack);
+                full.get(0).offset(o -> o.x(0).y(0)).extent(e -> e.width(texW).height(texH));
+                vkCmdSetScissor(buffer, 0, full);
+                VkRenderPassBeginInfo begin = VkRenderPassBeginInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
+                        .renderPass(renderPass).framebuffer(fb)
+                        .renderArea(a -> a.offset(o -> o.x(0).y(0)).extent(e -> e.width(texW).height(texH)));
+                vkCmdBeginRenderPass(buffer, begin, VK_SUBPASS_CONTENTS_INLINE);
+                VkClearAttachment.Buffer clears = VkClearAttachment.calloc(dt != null ? 2 : 1, stack);
+                clears.get(0).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(0);
+                clearColor(clears.get(0).clearValue().color(), colorValue);
+                if (dt != null) {
+                    clears.get(1).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT).colorAttachment(1)
+                            .clearValue().depthStencil().depth((float) depthValue).stencil(0);
+                }
+                VkClearRect.Buffer rect = VkClearRect.calloc(1, stack);
+                rect.get(0).rect(r -> r.offset(o -> o.x(x).y(yVk)).extent(e -> e.width(width).height(height)));
+                rect.get(0).baseArrayLayer(0).layerCount(1);
+                vkCmdClearAttachments(buffer, clears, rect);
+                vkCmdEndRenderPass(buffer);
+            }
+            layouts.put(ct.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (dt != null) {
+                layouts.put(dt.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            }
+        } catch (Throwable error) {
+            Blaze.fail(new IllegalStateException("Blaze3D Vulkan clear region : " + error, error));
+        } finally {
+            unlockFrame();
+        }
     }
 
     @Override

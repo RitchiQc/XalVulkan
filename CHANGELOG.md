@@ -1,4 +1,14 @@
 # Changelog
+## 0.19.48 (FIX inventaire : clear de REGION de l'atlas (variante avec x,y,w,h))
+
+- **Cause des deux bugs d'inventaire (« cr » et scroll Search Items apres Bamboo Fence Gate)** : quand le jeu **reattribue un slot** de l'atlas (`drawToSlot(slotX, slotY, clear=true, item)`) il appelle `clearColorAndDepthTextures(color, 0, depth, 1.0, slotX, slotY, 32, 32)` — la surcharge **avec region**. Notre implementation ignorait la region et faisait un clear **global** des deux textures → a chaque slot reattribue, tout l'atlas etait efface → seules les dernieres icones bakees restaient visibles. Les reattributions commencent au 1er scroll et lors d'une recherche (les 45 slots precedents sont reutilises).
+- **Correctif** (equivalent VulkanMod) : la surcharge avec region fait un vrai clear partiel — mini render pass sur la texture cible (loadOp LOAD, finalLayout SHADER_READ) + `vkCmdClearAttachments` avec un `VkClearRect` a la position du slot, **Y inverse** (`yVk = hauteur - h - y`, le jeu donne y depuis le bas). Scissor remis plein cadre avant (vkCmdClearAttachments y est soumis). Clear global conserve quand la region couvre toute la texture.
+- `attachmentViewFor(BlazeTexture)` : variante de `attachmentView` sans vue (cache partage, cle `image*31`).
+- Reference : VulkanMod `VkCommandEncoder.clearColorAndDepthTextures(..., x0,y0,w,h)` (`y0 = framebufferHeight - height - y0` + `clearAttachments`) et `GuiRendererMixin` (`submitBlitFromItemAtlas` flip V + sampler REPEAT/NEAREST).
+
+## 0.19.47 (perf : seuil shadow a 16 Ko + compteur leger)
+- Le re-snapshot des buffers mappes est restreint aux buffers <= 16 Ko (seul le buffer immediat GUI de 9 Ko en a besoin) ; compteur `%TEMP%\xal-shadowperf.txt` toutes les 200 frames. Retour a ~80 fps.
+
 ## 0.19.46 (perf : shadow a la demande limite aux petits buffers)
 
 - **7-8 fps depuis 0.19.40** : le re-snapshot systematique des buffers mappes a chaque `setVertexBuffer`/`setIndexBuffer` recopiait **tout** le buffer (y compris de gros buffers mappes) a chaque bind.
