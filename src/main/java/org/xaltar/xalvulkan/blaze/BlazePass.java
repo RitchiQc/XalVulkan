@@ -393,6 +393,7 @@ final class BlazePass implements RenderPass {
             if (!bound) {
                 if (System.getenv("XALVULKAN_BLAZE_NODESCSET") == null) {
                     try (MemoryStack stack = stackPush()) {
+                        VkBlazeEncoder.perfBinds++;
                         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0,
                                 stack.longs(set), null);
                     }
@@ -407,7 +408,7 @@ final class BlazePass implements RenderPass {
     }
 
     @Override
-    public void drawIndexed(int baseVertex, int firstIndex, int indexCount, int instanceCount) {
+    public void drawIndexed(int baseVertex, int firstIndex, int indexCount, int instanceCount) { VkBlazeEncoder.perfDraws++;
         if (!usable()) {
             return;
         }

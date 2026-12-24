@@ -1,4 +1,10 @@
 # Changelog
+## 0.19.49 (mesure perf : compteurs draws/sets/updateDesc/snapshots/submits/binds)
+
+- **Bugs inventaire resolus** (clear de region 0.19.48) : « cr » et scroll Search Items affichent toutes les icones.
+- **Mesure perf** : `%TEMP%\xal-shadowperf.txt` (toutes les 200 frames) ajoute `draws`, `sets` (freshDescriptorSet), `updDesc` (updateDescriptors), `snaps` (snapshots UBO/vertex), `submits`, `binds` pour cibler les optimisations FPS.
+- Mesure existante : `shadowCalls=8004` pour 81000 frames → la copie de shadow n'est plus un cout.
+
 ## 0.19.48 (FIX inventaire : clear de REGION de l'atlas (variante avec x,y,w,h))
 
 - **Cause des deux bugs d'inventaire (« cr » et scroll Search Items apres Bamboo Fence Gate)** : quand le jeu **reattribue un slot** de l'atlas (`drawToSlot(slotX, slotY, clear=true, item)`) il appelle `clearColorAndDepthTextures(color, 0, depth, 1.0, slotX, slotY, 32, 32)` — la surcharge **avec region**. Notre implementation ignorait la region et faisait un clear **global** des deux textures → a chaque slot reattribue, tout l'atlas etait efface → seules les dernieres icones bakees restaient visibles. Les reattributions commencent au 1er scroll et lors d'une recherche (les 45 slots precedents sont reutilises).

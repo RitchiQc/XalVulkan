@@ -146,11 +146,21 @@ final class VkBlazeEncoder implements CommandEncoder {
                             System.getProperty("java.io.tmpdir"), "xal-shadowperf.txt"),
                             "frames=" + shadowPerfFrames + " shadowCalls=" + shadowPerfCalls
                                     + " shadowBytes=" + shadowPerfBytes
-                                    + " arenaAllocs=" + shadowPerfAllocs + System.lineSeparator());
+                                    + " arenaAllocs=" + shadowPerfAllocs
+                                    + " draws=" + perfDraws + " sets=" + perfSets
+                                    + " updDesc=" + perfUpdateDesc + " snaps=" + perfSnapshots
+                                    + " submits=" + perfSubmits + " binds=" + perfBinds
+                                    + System.lineSeparator());
                 } catch (Exception ignored) {
                 }
                 shadowPerfCalls = 0;
                 shadowPerfBytes = 0;
+                perfDraws = 0;
+                perfSets = 0;
+                perfUpdateDesc = 0;
+                perfSnapshots = 0;
+                perfSubmits = 0;
+                perfBinds = 0;
             }
             snapshotsThisFrame = 0;
             setsThisFrame = 0;
@@ -163,7 +173,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     /** Copie immediate des octets d'un slice d'uniform dans un buffer interne : le ring DynamicUniforms du jeu peut reecrire le source avant l'execution du draw. */
-    long[] snapshotUniform(BlazeResources.BlazeBuffer source, long offset, long length) {
+    long[] snapshotUniform(BlazeResources.BlazeBuffer source, long offset, long length) { perfSnapshots++;
         ByteBuffer view = source.view;
         long size = Math.max(16L, Math.min(65536L, length));
         if (view == null || offset < 0L || offset >= view.capacity()) {
@@ -435,7 +445,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     /** Alloue un descriptor set neuf : les commandes deja enregistrees gardent leurs bindings jusqu'a l'execution. */
-    long freshDescriptorSet(BlazePipelines.Pipeline pipeline) {
+    long freshDescriptorSet(BlazePipelines.Pipeline pipeline) { perfSets++;
         try (MemoryStack stack = stackPush()) {
             VkDescriptorSetAllocateInfo info = VkDescriptorSetAllocateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
@@ -473,6 +483,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     void updateDescriptors(BlazePipelines.Pipeline pipeline, long set, Map<String, Long> views,
             Map<String, Long> samplers, Map<String, long[]> uniformValues) {
+        perfUpdateDesc++;
         int total = pipeline.bindings().size();
         if (total == 0) {
             return;
@@ -683,7 +694,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
-    private void submitAndWaitLocked() {
+    private void submitAndWaitLocked() { perfSubmits++;
         if (!frameOpen) {
             return;
         }
@@ -1035,6 +1046,12 @@ final class VkBlazeEncoder implements CommandEncoder {
     private static long shadowPerfBytes;
     private static int shadowPerfAllocs;
     private static int shadowPerfFrames;
+    static long perfDraws;
+    static long perfSets;
+    static long perfUpdateDesc;
+    static long perfSnapshots;
+    static long perfSubmits;
+    static long perfBinds;
     private final Map<Long, long[]> vertexShadow = new HashMap<>();
     private final Map<Long, java.nio.ByteBuffer> vertexShadowViews = new HashMap<>();
     private final java.util.Set<Long> mappedBuffers = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
@@ -1054,6 +1071,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         long need = (source.size() + 255L) & ~255L;
         shadowPerfCalls++;
+        perfSnapshots++;
         shadowPerfBytes += need;
         long aligned = (snapshotCursor + 255L) & ~255L;
         if (uniformSnapshot == null || aligned + need > uniformSnapshot.size()) {
