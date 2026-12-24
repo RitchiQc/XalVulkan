@@ -22,8 +22,20 @@ final class VkBlazeEncoder implements CommandEncoder {
     static final boolean SUBMIT_EACH = System.getenv("XALVULKAN_BLAZE_SUBMIT_EACH") != null;
     private static final boolean NO_PASS = System.getenv("XALVULKAN_BLAZE_NOPASS") != null;
     private static final boolean NO_LOAD = System.getenv("XALVULKAN_BLAZE_NOLOAD") != null;
-    /** Timestamps GPU par render pass (XALVULKAN_BLAZE_GPUTIME=1) -> %TEMP%/xal-gputime.txt. */
-    static final boolean GPU_TIME = System.getenv("XALVULKAN_BLAZE_GPUTIME") != null;
+    /** Timestamps GPU par render pass (-Dxalvulkan.blaze.gputime=1 ou XALVULKAN_BLAZE_GPUTIME=1) -> %TEMP%/xal-gputime.txt. */
+    static final boolean GPU_TIME = gpuTimeEnabled();
+    private static boolean gpuTimeEnabled() {
+        String value = System.getProperty("xalvulkan.blaze.gputime");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_BLAZE_GPUTIME");
+        }
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        return !(trimmed.equalsIgnoreCase("false") || trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("no") || trimmed.equals("0"));
+    }
     private static final int GPU_MAX_PASSES = 48;
     private static final int BATCH_LIMIT = batchLimit();
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.68 (diagnostic GPU : option JVM `-Dxalvulkan.blaze.gputime=1`)
+
+- **Timestamps GPU activables par argument JVM** : en plus de `XALVULKAN_BLAZE_GPUTIME=1`, `-Dxalvulkan.blaze.gputime=1` (ou `=true`, ou propriété présente) active les timestamps Vulkan par render pass déjà ajoutés en 0.19.67 ; `=0`/`false`/`off`/`no` les désactivent. Pratique pour ajouter l'option dans les « Arguments JVM » d'une instance XalLauncher sans variable d'environnement. Sortie inchangée : `%TEMP%\xal-gputime.txt`.
+
 ## 0.19.67 (perf GPU/Sodium : timestamps GPU, render passes CLEAR, passes Sodium fusionnees, swapchain)
 
 - **Diagnostic GPU** : nouveaux timestamps Vulkan par render pass (actives par `XALVULKAN_BLAZE_GPUTIME=1`, ecrits dans `%TEMP%\xal-gputime.txt` : total GPU/frame + top passes avec dimensions, marqueurs `C`=clear couleur, `D`=clear profondeur). Ajout dans `xal-perf.txt` de `gpuUs`, `frameCpuUs`, `presentCallUs`, `sodiumMerge` et des totaux µs/frame par categorie (`shadowTotUs`, `uniformTotUs`, `setTotUs`, `dynTotUs`, `bindTotUs`, `setUniTotUs`, `vbindTotUs`, `drawTotUs`, `writeTotUs`, `passTotUs`).
