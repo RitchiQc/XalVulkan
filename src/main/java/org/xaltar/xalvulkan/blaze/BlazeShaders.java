@@ -186,6 +186,9 @@ final class BlazeShaders {
         if (vertex && System.getenv("XALVULKAN_BLAZE_NOLIGHTMAP") != null) {
             out = TEXEL_LIGHTMAP.matcher(out).replaceAll("vec4(1.0)");
         }
+        if (out.contains("vec2 lineOffset =")) {
+            out = out.replaceAll("(?s)vec2 lineOffset = [^;]*;", "vec2 lineOffset = vec2(0.0);");
+        }
         if (vertex && BlazeFeatures.zRemap && System.getenv("XALVULKAN_BLAZE_NOZREMAP") == null) {
             out = GL_POSITION.matcher(out).replaceAll(
                     "$1$2; gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5;");
