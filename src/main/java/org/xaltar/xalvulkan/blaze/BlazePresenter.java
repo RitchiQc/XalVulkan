@@ -161,6 +161,7 @@ final class BlazePresenter implements AutoCloseable {
             BlazePass.wantAtlasDump = false;
             if (atlasDumps++ < 2) {
                 enc.debugDumpTexture(BlazePass.atlasTexture, "UI items atlas");
+                enc.debugDumpTexture(view.texture, "Main frame");
             }
         }
         VkCommandBuffer cmd = enc.frame();

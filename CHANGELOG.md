@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.37 (Phase 2.2 - diagnostic inventaire : contenu brut de la frame finale)
+
+- **Resultat du dump 0.19.36** (`xal-atlas.raw`, 512x512) : l'atlas est **correct** — grille 16x16 : rangees 12..15 remplies ; les cellules (13,15)/(14,15)/(15,15) contiennent des icones de blocs 3D (moyenne RGB 85/67/40 = gris « cracked_... » rechauffe par le lightmap chaud, coherent avec la sequence alphabetique de « cr »), les onglets rouges sont en (3,15) (8,15) (10,15) (11,15). Donc atlas, UV, etats, sampler et liaison sont tous corrects : l'anomalie est dans l'image produite.
+- **Diagnostic ajoute** : au present qui suit le draw des icones, `debugDumpTexture` dumpe aussi la **texture de frame `Main`** -> `%TEMP%\xal-frame.raw` (854x480 RGBA) en plus de `xal-atlas.raw`, pour lire directement la zone de la grille du creatif dans l'image finale.
+
 ## 0.19.36 (Phase 2.2 - diagnostic inventaire : contenu brut de l'atlas en fichier)
 
 - **Resultat du dump 0.19.35** : les etats du pipeline des icones sont corrects (`gui_textured_premultiplied_alpha` : `depthTest=NO_DEPTH_TEST`, `blend=(ONE, ONE_MINUS_SRC_ALPHA)`, `cull=true` equivalent GL, `writeDepth` non applique car depthTest off), `ColorModulator=(1,1,1,1)`, et les **36 UV** des quads « cr » lisent exactement les cellules remplies de l'atlas (3 en rangee 15 : 13..15, 16 en rangee 14, 16 en rangee 13, 1 en rangee 12 = 36 ; `CELLS` 0.19.33 : rangees 12..15 remplies, 58 cellules).
