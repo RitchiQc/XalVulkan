@@ -929,6 +929,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;
     private final Map<Long, long[]> vertexShadow = new HashMap<>();
+    private final Map<Long, java.nio.ByteBuffer> vertexShadowViews = new HashMap<>();
 
     /**
      * Copie l'etat du buffer dans l'arene de la frame : le jeu reecrit le meme buffer "immediate" pour chaque
@@ -958,11 +959,17 @@ final class VkBlazeEncoder implements CommandEncoder {
         dst.put(src);
         snapshotCursor = aligned + need;
         vertexShadow.put(source.buffer, new long[] {uniformSnapshot.buffer, aligned});
+        vertexShadowViews.put(source.buffer, uniformSnapshot.view);
     }
 
     /** Ombre (buffer de l'arene, offset) du dernier contenu ecrit dans ce buffer pendant la frame, ou null. */
     long[] vertexShadow(long buffer) {
         return vertexShadow.get(buffer);
+    }
+
+    /** Vue CPU de l'arene qui contient l'ombre d'un buffer (diagnostic). */
+    java.nio.ByteBuffer vertexShadowView(long buffer) {
+        return vertexShadowViews.get(buffer);
     }
 
     /** Buffer cree par un autre backend (GL) : repli propre au lieu d'une exception. */

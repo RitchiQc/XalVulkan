@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.38 (Phase 2.2 - diagnostic inventaire : dump du shadow reellement lie au GPU)
+
+- **Resultat du dump 0.19.37** (`xal-frame.raw`, 854x480) : la projection GUI du jeu couvre 427x240 (GUI scale 2) → les quads a (125..269, 70..142) sont a l'ecran en x 250..538, y 140..284 (dans le panneau). Zoom ASCII des slots de la grille : **slot 0 et slot 1 = icones nettes, slots 2..8 = vides** → le draw `n=216` ne rend que ~2 quads sur 36 alors que la source contient les 36 UV correctes.
+- **Diagnostic** : `PIPEDUMP` lit desormais le **shadow de l'arene** (le buffer/offset reellement lies au GPU via `enc.vertexShadow` + nouvelle `vertexShadowView`) au lieu du buffer source ; ligne `STATES ... shadow=true/false` ajoutee. Permet de voir si les 34 quads manquants sont presents/corrompus dans le shadow.
+
 ## 0.19.37 (Phase 2.2 - diagnostic inventaire : contenu brut de la frame finale)
 
 - **Resultat du dump 0.19.36** (`xal-atlas.raw`, 512x512) : l'atlas est **correct** — grille 16x16 : rangees 12..15 remplies ; les cellules (13,15)/(14,15)/(15,15) contiennent des icones de blocs 3D (moyenne RGB 85/67/40 = gris « cracked_... » rechauffe par le lightmap chaud, coherent avec la sequence alphabetique de « cr »), les onglets rouges sont en (3,15) (8,15) (10,15) (11,15). Donc atlas, UV, etats, sampler et liaison sont tous corrects : l'anomalie est dans l'image produite.

@@ -554,6 +554,21 @@ final class BlazePass implements RenderPass {
     /** Dump cible (XALVULKAN_BLAZE_DUMPPIPE=lines,item_entity) : vertices, UV2, lumiere, matrices, samplers. */
     private void dumpPipe(String locSeq, int baseVertex, int firstIndex, int indexCount) {
         try {
+            java.nio.ByteBuffer vdBase = lastVertex == null ? null : lastVertex.view;
+            boolean shadowed = false;
+            if (lastVertex != null) {
+                long[] sh = enc.vertexShadow(lastVertex.buffer);
+                java.nio.ByteBuffer sv = enc.vertexShadowView(lastVertex.buffer);
+                if (sh != null && sv != null) {
+                    java.nio.ByteBuffer dup = sv.duplicate();
+                    int off = (int) sh[1];
+                    int size = (int) Math.max(1L, Math.min(lastVertex.size(), dup.capacity() - off));
+                    dup.position(off);
+                    dup.limit(off + size);
+                    vdBase = dup.slice();
+                    shadowed = true;
+                }
+            }
             StringBuilder sb = new StringBuilder("PIPEDUMP " + locSeq + " target=" + targetLabel
                     + " scissor " + scissorX + "," + scissorY + " " + scissorW + "x" + scissorH
                     + " pass " + width + "x" + height
@@ -570,13 +585,14 @@ final class BlazePass implements RenderPass {
             var src = pipeline.source();
             sb.append(System.lineSeparator()).append("   STATES depthTest=" + src.getDepthTestFunction()
                     + " writeDepth=" + src.isWriteDepth() + " wantsDepth=" + src.wantsDepthTexture()
-                    + " blend=" + src.getBlendFunction().orElse(null) + " cull=" + src.isCull());
+                    + " blend=" + src.getBlendFunction().orElse(null) + " cull=" + src.isCull()
+                    + " shadow=" + shadowed);
             sb.append(System.lineSeparator()).append("   GLOBALS " + fmt(globalsDump, 12)
                     + " attribs " + pipeline.source().getVertexFormat().getElements());
             if (lastIndex != null) {
                 java.nio.ByteBuffer id = lastIndex.view.duplicate();
                 id.order(java.nio.ByteOrder.nativeOrder());
-                java.nio.ByteBuffer vd = lastVertex.view.duplicate();
+                java.nio.ByteBuffer vd = vdBase.duplicate();
                 vd.order(java.nio.ByteOrder.nativeOrder());
                 int stride = Math.max(1, pipeline.source().getVertexFormat().getVertexSize());
                 for (int k = 0; k < Math.min(8, indexCount); k++) {
@@ -601,7 +617,7 @@ final class BlazePass implements RenderPass {
             if (lastIndex != null) {
                 java.nio.ByteBuffer id = lastIndex.view.duplicate();
                 id.order(java.nio.ByteOrder.nativeOrder());
-                java.nio.ByteBuffer vd = lastVertex.view.duplicate();
+                java.nio.ByteBuffer vd = vdBase.duplicate();
                 vd.order(java.nio.ByteOrder.nativeOrder());
                 int stride = Math.max(1, pipeline.source().getVertexFormat().getVertexSize());
                 int idxMax = -1;
@@ -646,7 +662,7 @@ final class BlazePass implements RenderPass {
             }
             if (lastIndex != null && lastVertex != null && indexCount <= 600 && indexCount % 6 == 0
                     && pipeline.source().getVertexFormat().getVertexSize() == 24) {
-                java.nio.ByteBuffer qv = lastVertex.view.duplicate();
+                java.nio.ByteBuffer qv = vdBase.duplicate();
                 qv.order(java.nio.ByteOrder.nativeOrder());
                 StringBuilder qs = new StringBuilder("   QUADS");
                 for (int q = 0; q < indexCount / 6; q++) {
