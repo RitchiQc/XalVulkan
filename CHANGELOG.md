@@ -1,4 +1,11 @@
 # Changelog
+## 0.19.28 (Phase 2.2 - retour au shader du jeu pour le contour + trace bufferisee)
+
+- **Contour de bloc** : retour au shader `lines` du jeu patche (celui de 0.19.24, qui fonctionnait) : suppression du shader minimal de 0.19.25, qui etait la seule difference avec 0.19.24 cote rendu. On conserve les correctifs de conformite (usage `VERTEX|INDEX` de l'arene des shadows, `LineWidth` exclu des attributs du pipeline, `lineOffset` neutralise, `LineWidth` remplace par une constante). Trace : frames avec `pipeline lie minecraft:pipeline/lines` + `bind vertex slot 0 stride-size 1104` + `drawIndexed 72 instances 1` (sain).
+- **`vertexLocations`** : mappe les noms d'attributs via la location reelle de chaque `VertexInput` (robuste si un element du format est exclu).
+- **`XALVULKAN_BLAZE_TRACE`** : journal bufferise (flush toutes les 128 lignes, sur `FAIL` et a l'arret) au lieu d'une ecriture fichier par ligne — le jeu restait a ~6 fps pendant un run trace.
+- **Inventaire creatif (« cr »)** : 0 `FAIL` dans le run trace ; l'inventaire n'a pas ete affiche avant la fermeture (le jeu etant ralenti par le trace), a refaire sur un run trace fluide.
+
 ## 0.19.27 (Phase 2.2 - attribut LineWidth retire des pipelines)
 
 - **Contour de bloc (ligne a l'infini persistante)** : seul element restant non conforme du pipeline `lines` : l'attribut `LineWidth` est un `R32_SFLOAT` a l'**offset 19 d'un stride de 23** (non aligne sur 4). Vulkan impose que l'offset d'un attribut soit un multiple de la taille de ses composantes (`VUID-VkVertexInputAttributeDescription-offset`) ; plus aucun shader ne lit `LineWidth` (le pipeline `lines` utilise notre shader minimal depuis 0.19.25), donc `BlazeState.vertexInputs` **exclut l'element `VertexFormatElement.LINE_WIDTH`** des attributs du pipeline (Position/Color/Normal restent aux locations 0/1/2, offsets 0/12/16).

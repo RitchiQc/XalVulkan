@@ -129,10 +129,6 @@ final class BlazePipelines {
             LOG.info("Blaze3D Vulkan : pipeline " + label + " (samplers " + samplerNames.size()
                     + ", uniforms " + uniformTypes.size() + ")");
         }
-        if (label.endsWith("/lines")) {
-            vertexSource = LINES_VERTEX;
-            fragmentSource = LINES_FRAGMENT;
-        }
         String defines = source.getShaderDefines() == null ? ""
                 : source.getShaderDefines().asSourceDirectives();
         Blaze.trace("pipeline " + label + " defines : " + defines.replace("\n", " | "));
@@ -181,36 +177,16 @@ final class BlazePipelines {
         return pipeline;
     }
 
-    /** Contour de bloc : shader minimal (le shader du jeu epaissit les traits par un offset perpendiculaire qui part a l'infini). */
-    private static final String LINES_VERTEX = """
-            #version 330
-            layout(std140) uniform Projection { mat4 ProjMat; };
-            layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; vec3 ModelOffset; mat4 TextureMat; };
-            in vec3 Position;
-            in vec4 Color;
-            out vec4 vertexColor;
-            void main() {
-                gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
-                vertexColor = Color;
-            }
-            """;
-    private static final String LINES_FRAGMENT = """
-            #version 330
-            layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; vec3 ModelOffset; mat4 TextureMat; };
-            in vec4 vertexColor;
-            out vec4 fragColor;
-            void main() {
-                fragColor = vertexColor * ColorModulator;
-            }
-            """;
-
     private static Map<String, Integer> vertexLocations(RenderPipeline source) {
         Map<String, Integer> locations = new HashMap<>();
         VertexFormat format = source.getVertexFormat();
         List<String> names = format.getElementAttributeNames();
         List<BlazeState.VertexInput> inputs = BlazeState.vertexInputs(format);
-        for (int i = 0; i < inputs.size() && i < names.size(); i++) {
-            locations.put(names.get(i), inputs.get(i).location());
+        for (BlazeState.VertexInput input : inputs) {
+            int slot = input.location();
+            if (slot >= 0 && slot < names.size()) {
+                locations.put(names.get(slot), slot);
+            }
         }
         return locations;
     }

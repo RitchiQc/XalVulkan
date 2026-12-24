@@ -38,17 +38,35 @@ public final class Blaze {
 
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            flushTrace();
             System.out.println("[XalVulkan] Blaze3D derniere etape avant arret : " + lastStep);
         }, "xalvulkan-blaze-trace"));
     }
 
     private static final java.nio.file.Path TRACE_FILE = java.nio.file.Path.of("xalvulkan-blaze.log");
     private static final boolean TRACE_ENABLED = System.getenv("XALVULKAN_BLAZE_TRACE") != null;
+    private static final StringBuilder TRACE_BUFFER = new StringBuilder(1 << 16);
+    private static int tracePending;
 
-    private static void append(String message) {
+    private static synchronized void append(String message) {
         try {
-            java.nio.file.Files.writeString(TRACE_FILE, message + System.lineSeparator(),
+            TRACE_BUFFER.append(message).append(System.lineSeparator());
+            if (++tracePending >= 128) {
+                flushTrace();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static synchronized void flushTrace() {
+        try {
+            if (TRACE_BUFFER.length() == 0) {
+                return;
+            }
+            java.nio.file.Files.writeString(TRACE_FILE, TRACE_BUFFER.toString(),
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            TRACE_BUFFER.setLength(0);
+            tracePending = 0;
         } catch (Throwable ignored) {
         }
     }
@@ -263,6 +281,7 @@ public final class Blaze {
         for (int i = 0; i < frames.length && i < 8; i++) {
             append("  at " + frames[i]);
         }
+        flushTrace();
         restoreGl();
         try {
             rehomeRenderSystemState();
