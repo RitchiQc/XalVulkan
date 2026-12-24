@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.29 (Phase 2.2 - diagnostic inventaire creatif : trace des textures du GUI)
+
+- **Analyse du run trace** (0 `FAIL`, fermeture propre) : la recherche « cr » est bien emise. Le jeu rend chaque icone d'item dans une texture hors-ecran `512x512 -> UI items atlas` (44 passes `item_entity_translucent_cull` / `entity_cutout` avec `scissor 32x32` chacune, `drawIndexed ~492`), puis le GUI dessine 18 quads (`gui_textured`, `drawIndexed 72`) qui lisent cet atlas. `clear color/depth UI items atlas` une fois avant les passes. Le backend ne trace pas quel label de texture est lie a `Sampler0` pour `gui_textured` (seuls les labels contenant « default » etaient traces).
+- **Nouveau diagnostic** (sous `XALVULKAN_BLAZE_TRACE`) : pour `gui_textured`, une ligne `gui_textured tex0=<label Sampler0> n=<indices> target=<...> pass <WxH> tex=<derniere texture>` par label de texture distinct (max 16) — permet de verifier si le draw des icones lit bien `UI items atlas`.
+
 ## 0.19.28 (Phase 2.2 - retour au shader du jeu pour le contour + trace bufferisee)
 
 - **Contour de bloc** : retour au shader `lines` du jeu patche (celui de 0.19.24, qui fonctionnait) : suppression du shader minimal de 0.19.25, qui etait la seule difference avec 0.19.24 cote rendu. On conserve les correctifs de conformite (usage `VERTEX|INDEX` de l'arene des shadows, `LineWidth` exclu des attributs du pipeline, `lineOffset` neutralise, `LineWidth` remplace par une constante). Trace : frames avec `pipeline lie minecraft:pipeline/lines` + `bind vertex slot 0 stride-size 1104` + `drawIndexed 72 instances 1` (sain).

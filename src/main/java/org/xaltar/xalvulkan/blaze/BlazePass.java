@@ -391,6 +391,13 @@ final class BlazePass implements RenderPass {
         }
         Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
         String locSeq = String.valueOf(pipeline.source().getLocation());
+        if (Blaze.traceEnabled() && locSeq.contains("gui_textured")) {
+            String key = String.valueOf(viewLabels.get("Sampler0"));
+            if (guiSpriteLabels.add(key) && guiSpriteLabels.size() <= 16) {
+                Blaze.trace("gui_textured tex0=" + key + " n=" + indexCount + " target=" + targetLabel
+                        + " pass " + width + "x" + height + " tex=" + lastTexture);
+            }
+        }
         if (NO_LINES && locSeq.contains("/lines")) {
             return;
         }
@@ -507,6 +514,7 @@ final class BlazePass implements RenderPass {
     }
 
     private static final Map<String, Integer> pipeDumpSeen = new HashMap<>();
+    private static final java.util.Set<String> guiSpriteLabels = new java.util.HashSet<>();
 
     private boolean matchesPipeDump(String locSeq) {
         for (String part : PIPE_DUMP.split(",")) {
