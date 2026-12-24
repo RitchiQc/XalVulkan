@@ -1142,6 +1142,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /** Passe de rendu ouverte par un module externe (Sodium) sur la cible courante : pas de clear. */
+    RenderPass beginCustomPass(GpuTextureView colorView, GpuTextureView depthView) {
+        return beginPass(colorView, OptionalInt.empty(), depthView, OptionalDouble.empty());
+    }
+
     private RenderPass beginPass(GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth) {
         countPass();

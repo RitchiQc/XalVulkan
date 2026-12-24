@@ -1,6 +1,7 @@
 package org.xaltar.xalvulkan.blaze;
 
 import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -137,6 +138,20 @@ public final class BlazeVulkanBridge {
         }
         vkCmdDrawIndexedIndirect(encoder.commandBuffer(), buffer.buffer, offset, drawCount,
                 VkDrawIndexedIndirectCommand.SIZEOF);
+    }
+    /** Ouvre une passe de rendu sur la cible (couleur + profondeur, sans clear) : setPipeline/bindTexture/setUniform/setVertexBuffer/setIndexBuffer/drawIndexed. */
+    public static RenderPass beginCustomPass(GpuTextureView colorView, GpuTextureView depthView) {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        if (encoder == null) {
+            throw new IllegalStateException("XalVulkan Blaze3D inactif");
+        }
+        encoder.lockFrame();
+        try {
+            return encoder.beginCustomPass(colorView, depthView);
+        } catch (Throwable error) {
+            encoder.unlockFrame();
+            throw error;
+        }
     }
     /** Fenetre de rendu externe ; a fermer (try-with-resources) avant le present. */
     public static final class External implements AutoCloseable {
