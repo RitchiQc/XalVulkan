@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.46 (perf : shadow a la demande limite aux petits buffers)
+
+- **7-8 fps depuis 0.19.40** : le re-snapshot systematique des buffers mappes a chaque `setVertexBuffer`/`setIndexBuffer` recopiait **tout** le buffer (y compris de gros buffers mappes) a chaque bind.
+- **Correctif** : `shadowNow` n'est appele que pour les buffers de **<= 64 Ko** (le buffer immediat GUI fait 9 Ko) ; les plus gros buffers gardent le comportement precedent (shadow uniquement via `writeToBuffer`). Les snapshots sur changement d'atlas sont desactives par defaut (inactifs sans `XALVULKAN_BLAZE_DUMPATLAS`).
+
 ## 0.19.45 (FIX destruction differee des framebuffers/vues + dump sur changement d'image d'atlas)
 
 - **Piste retenue pour « scroll Search Items apres Bamboo Fence Gate »** : quand le jeu invalide/recree `UI items atlas` (`invalidateItemAtlas` -> `close()` de l'ancienne texture + nouvelle texture, meme label 512x512), notre `VkBlazeEncoder.forget(handle)` detruisait **immediatement** tous les framebuffers et image views du cache (`vkDeviceWaitIdle` + `vkDestroyFramebuffer` / `vkDestroyImageView`) — y compris ceux references par la command buffer **en cours d'enregistrement** -> rendu de la frame et etat suivant corrompus (icones qui disparaissent).
