@@ -53,6 +53,7 @@ final class BlazePresenter implements AutoCloseable {
     private final Map<Long, Long> framebuffers = new HashMap<>();
     private boolean atlasDumped;
     private int presented;
+    private int atlasDumps;
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
         this.enc = enc;
@@ -154,6 +155,12 @@ final class BlazePresenter implements AutoCloseable {
                     }
                     enc.debugDumpTexture(t, "tex " + l);
                 }
+            }
+        }
+        if (BlazePass.wantAtlasDump) {
+            BlazePass.wantAtlasDump = false;
+            if (atlasDumps++ < 2) {
+                enc.debugDumpTexture(BlazeTextures.BY_LABEL.get("UI items atlas"), "UI items atlas");
             }
         }
         VkCommandBuffer cmd = enc.frame();

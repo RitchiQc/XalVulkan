@@ -1,4 +1,12 @@
 # Changelog
+## 0.19.32 (Phase 2.2 - diagnostic inventaire creatif : readback du contenu de l'atlas + indices)
+
+- **Resultat du dump 0.19.31** : les UV des sprites GUI qui lisent l'atlas sont **coherentes** — quad `gui_textured_premultiplied_alpha` (stride 24, format `[Position, UV0, Color]`) : `v[0] pos(148,33,0) uv(0,1)`, `v[1] pos(148,49,0) uv(0,0.9375)`, `v[2] pos(164,49,0) uv(0.0625,0.9375)` → u=0.0625=32/512, v=0.9375=480/512 → la zone [0..32]x[480..512] exactement la ou la 1re icone est rendue (`scissor 0,480 32x32`). Ordre U/V bon, pas d'inversion.
+- **Topologie `lines`** : `BlazeState.primitiveTopology("LINES")` → `VK_PRIMITIVE_TOPOLOGY_LINE_LIST` (6 indices = 3 lignes par arete, pas 2 triangles).
+- **Nouveau diagnostic** :
+  - `XALVULKAN_BLAZE_DUMPATLAS` : au premier draw `gui_textured*` dont `Sampler0` est `UI items atlas`, readback complet de la texture au moment du present (`debugDumpTexture`) → lignes `DUMPTEX` (non noirs, %), `bbox`, `moyenne`, `alpha0/255`, top couleurs) et `CELLS` (grille de cellules 32x32 : position + nombre de pixels non noirs par cellule).
+  - `PIPEDUMP` : ajoute `topo` et la liste complete des indices (`INDICES ...`) quand `indexCount <= 200` (verification des 72 indices du contour).
+
 ## 0.19.31 (Phase 2.2 - diagnostic inventaire creatif : dump des sprites GUI qui lisent l'atlas)
 
 - **Resultat du dump 0.19.30** : les draws rendus dans `UI items atlas` sont coherents — PROJ ortho atlas (1/256, translation -1/+1), positions x dans [0..32] pour scissor (0,480), [32..62] pour (32,480), [64..96] pour (64,480)... (grille 16 colonnes de 32px), LIGHT/MV/GLOBALS normaux, aucun NaN. L'atlas est donc dessine correctement en apparence.

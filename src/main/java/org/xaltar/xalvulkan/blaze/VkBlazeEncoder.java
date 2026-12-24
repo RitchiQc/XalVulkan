@@ -1397,6 +1397,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             long alphaFull = 0;
             int minX = width, minY = height, maxX = -1, maxY = -1;
             java.util.Map<Integer, Integer> colors = new java.util.HashMap<>();
+            int cell = 32;
+            int cw = (width + cell - 1) / cell;
+            int ch = (height + cell - 1) / cell;
+            int[] cells = new int[cw * ch];
             for (int y = 0; y < height; y++) {
                 int row = y * width * 4;
                 for (int x = 0; x < width; x++) {
@@ -1417,6 +1421,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                         if (y < minY) minY = y;
                         if (y > maxY) maxY = y;
                         colors.merge((r << 16) | (g << 8) | b, 1, Integer::sum);
+                        if (x / cell < cw && y / cell < ch) {
+                            cells[(y / cell) * cw + (x / cell)]++;
+                        }
                     }
                     sumR += r;
                     sumG += g;
@@ -1432,10 +1439,24 @@ final class VkBlazeEncoder implements CommandEncoder {
                     + " moyenne " + (sumR / Math.max(1, total)) + "/" + (sumG / Math.max(1, total))
                     + "/" + (sumB / Math.max(1, total)) + " alpha0 " + alphaZero + " alpha255 " + alphaFull
                     + " couleurs" + top;
+            StringBuilder cellLine = new StringBuilder("CELLS " + tag + " " + cw + "x" + ch + " :");
+            int filledCells = 0;
+            for (int cy = 0; cy < ch; cy++) {
+                for (int cx = 0; cx < cw; cx++) {
+                    int n = cells[cy * cw + cx];
+                    if (n > 0) {
+                        filledCells++;
+                        if (filledCells <= 220) {
+                            cellLine.append(' ').append(cx).append(',').append(cy).append(':').append(n);
+                        }
+                    }
+                }
+            }
+            cellLine.append(" | remplies ").append(filledCells).append('/').append(cw * ch);
             try {
                 java.nio.file.Files.writeString(java.nio.file.Path.of(
                         System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
-                        dumpLine + System.lineSeparator(),
+                        dumpLine + System.lineSeparator() + cellLine + System.lineSeparator(),
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
             } catch (Exception ignored) {
             }

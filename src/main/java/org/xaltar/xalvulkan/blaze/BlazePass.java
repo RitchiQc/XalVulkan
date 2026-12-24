@@ -526,12 +526,17 @@ final class BlazePass implements RenderPass {
                 pipeDumpSeen.put("guisprite", (seen == null ? 0 : seen) + 1);
                 dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
             }
+            if (DUMP_ATLAS) {
+                wantAtlasDump = true;
+            }
         }
         vkCmdDrawIndexed(cmd, indexCount, Math.max(1, instanceCount), firstIndex, baseVertex, 0);
     }
 
     private static final Map<String, Integer> pipeDumpSeen = new HashMap<>();
     private static final java.util.Set<String> guiSpriteLabels = new java.util.HashSet<>();
+    private static final boolean DUMP_ATLAS = System.getenv("XALVULKAN_BLAZE_DUMPATLAS") != null;
+    static volatile boolean wantAtlasDump;
 
     private boolean matchesPipeDump(String locSeq) {
         for (String part : PIPE_DUMP.split(",")) {
@@ -548,6 +553,7 @@ final class BlazePass implements RenderPass {
             StringBuilder sb = new StringBuilder("PIPEDUMP " + locSeq + " target=" + targetLabel
                     + " scissor " + scissorX + "," + scissorY + " " + scissorW + "x" + scissorH
                     + " pass " + width + "x" + height
+                    + " topo " + BlazeState.primitiveTopology(pipeline.source().getVertexFormatMode().name())
                     + " n=" + indexCount + " fi=" + firstIndex + " bv=" + baseVertex
                     + " views=" + views.keySet() + " uniforms=" + uniforms.keySet()
                     + " stride=" + pipeline.source().getVertexFormat().getVertexSize()
@@ -612,6 +618,20 @@ final class BlazePass implements RenderPass {
                         "   EXTREMES x[%.2f..%.2f] y[%.2f..%.2f] z[%.2f..%.2f] idxMax=%d vertices=%d horsGamme=%s",
                         minX, maxX, minY, maxY, minZ, maxZ, idxMax,
                         vd.capacity() / stride, outOfRange));
+            }
+            if (lastIndex != null && indexCount <= 200) {
+                java.nio.ByteBuffer idl = lastIndex.view.duplicate();
+                idl.order(java.nio.ByteOrder.nativeOrder());
+                StringBuilder list = new StringBuilder();
+                for (int k = 0; k < indexCount; k++) {
+                    int idx = indexBytes == 2 ? (idl.getShort(firstIndex * 2 + k * 2) & 0xFFFF)
+                            : idl.getInt(firstIndex * 4 + k * 4);
+                    list.append(idx);
+                    if (k + 1 < indexCount) {
+                        list.append(',');
+                    }
+                }
+                sb.append(System.lineSeparator()).append("   INDICES " + list);
             }
             java.nio.file.Files.writeString(java.nio.file.Path.of(
                     System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
