@@ -19,6 +19,7 @@ layout(set = 0, binding = 0, std140) uniform Globals {
     vec2 RenderFog;
     vec2 TexCoordShrink;
     vec2 TexelSize;
+    vec4 FogParams;
 } u_Globals;
 
 layout(set = 0, binding = 2) uniform sampler2D u_LightTex;

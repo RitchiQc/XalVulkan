@@ -15,6 +15,7 @@ layout(set = 0, binding = 0, std140) uniform Globals {
     vec2 RenderFog;
     vec2 TexCoordShrink;
     vec2 TexelSize;
+    vec4 FogParams; // x=envScale y=envBias z=renderScale w=renderBias
 } u_Globals;
 
 layout(set = 0, binding = 1) uniform sampler2D u_BlockTex;
@@ -34,7 +35,7 @@ void main() {
     if (u_Region.RegionOffset.w > 0.5 && color.a < CUTOFFS[(v_Material >> 1u) & 3u]) {
         discard;
     }
-    float fog = max(linearFog(v_FragDistance.y, u_Globals.EnvironmentFog.x, u_Globals.EnvironmentFog.y),
-                    linearFog(v_FragDistance.x, u_Globals.RenderFog.x, u_Globals.RenderFog.y));
-    fragColor = vec4(mix(color.rgb, u_Globals.FogColor.rgb, fog * u_Globals.FogColor.a), color.a);
+    float envFog = clamp(v_FragDistance.y * u_Globals.FogParams.x + u_Globals.FogParams.y, 0.0, 1.0);
+    float renderFog = clamp(v_FragDistance.x * u_Globals.FogParams.z + u_Globals.FogParams.w, 0.0, 1.0);
+    fragColor = vec4(mix(color.rgb, u_Globals.FogColor.rgb, max(envFog, renderFog) * u_Globals.FogColor.a), color.a);
 }

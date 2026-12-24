@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.69 (perf : 3 frames en vol, passe Sodium solid sans discard, brouillard precalcule, cache de binds)
+
+- **3 frames en vol par defaut** : `VkBlazeEncoder.SLOTS = 3` (`XALVULKAN_BLAZE_SLOTS` accepte 2 a 4 pour A/B), afin de masquer la latence GPU/presentation (`slotWaitUs`) ; `slots=` ajoute a `xal-perf.txt`. Cout memoire : +1 slot (~32 Mo d'arenes snapshot/staging).
+- **Sodium-Vulkan, variantes de shader par passe** : `solid` et `translucent` sont compiles sans branche `discard` (early-Z possible sur le terrain opaque), `cutout` conserve le seuil alpha. Les pipelines sont mis en cache par variante et l'etat cull/depth/blend est journalise a la creation.
+- **Brouillard precalcule** : `Globals.FogParams` (scale/bias environnement et render) est calcule cote CPU, supprimant les divisions par fragment ; UBO `Globals` porte a 192 octets.
+- **Diagnostic Sodium** : nouveau `%TEMP%\xal-sodiumperf.txt` (moyennes/frame de regions, draws indirects et indices par passe solid/cutout/translucent) ; options de debug `XALVULKAN_SODIUM_FLAT`, `XALVULKAN_SODIUM_NOFOG`, `XALVULKAN_SODIUM_NOTEX`.
+- **Cache de binds** : `BlazePass` ignore les `vkCmdBindVertexBuffers`/`vkCmdBindIndexBuffer` identiques dans une meme render pass.
+
+
 ## 0.19.68 (diagnostic GPU : option JVM `-Dxalvulkan.blaze.gputime=1`)
 
 - **Timestamps GPU activables par argument JVM** : en plus de `XALVULKAN_BLAZE_GPUTIME=1`, `-Dxalvulkan.blaze.gputime=1` (ou `=true`, ou propriété présente) active les timestamps Vulkan par render pass déjà ajoutés en 0.19.67 ; `=0`/`false`/`off`/`no` les désactivent. Pratique pour ajouter l'option dans les « Arguments JVM » d'une instance XalLauncher sans variable d'environnement. Sortie inchangée : `%TEMP%\xal-gputime.txt`.

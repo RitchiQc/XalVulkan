@@ -76,3 +76,10 @@ Lumiere : `lightUV = a_LightAndData.xy / 256.0`.
 - Render passes : variantes `loadOp=CLEAR` avec `pClearValues` (plus de `vkCmdClearAttachments` pour les clears complets).
 - Presentation : `loadOp=DONT_CARE` ; swapchain a `minImageCount + 2` images ; verification de taille fenetre amortie (1/15 frames).
 - Sodium : pass reutilisable entre SOLID/CUTOUT/TRANSLUCENT si meme cible (`sodiumMerge`) ; fermeture automatique avant toute commande hors render pass.
+
+## 0.19.69 (perf Sodium : variantes early-Z, brouillard precalcule, 3 slots)
+
+- VkBlazeEncoder : SLOTS = 3 par defaut (XALVULKAN_BLAZE_SLOTS accepte 2 a 4) ; xal-perf.txt indique slots=.
+- Shaders Sodium : 	errain.fsh recoit Globals.FogParams (envScale/envBias/renderScale/renderBias) calcule dans writeGlobals (UBO 192 octets) ; variantes de pipeline par passe : solid et 	ranslucent sans discard (early-Z), cutout avec discard. Etat cull/depthTest/depthWrite/blend journalise a la creation du pipeline.
+- Diagnostic : %TEMP%\xal-sodiumperf.txt (regions, draws indirects, indices par frame pour solid/cutout/translucent) ; XALVULKAN_SODIUM_FLAT, NOFOG, NOTEX pour attribuer le cout GPU.
+- CPU : cache des binds vertex/index identiques dans BlazePass (render pass courante).

@@ -67,6 +67,14 @@ final class BlazePass implements RenderPass {
     private int scissorY;
     private int scissorW;
     private int scissorH;
+    private boolean vertexBound;
+    private int vertexSlot;
+    private long vertexHandle;
+    private long vertexOffset;
+    private boolean indexBound;
+    private long indexHandle;
+    private long indexOffset;
+    private int indexVkType;
 
     BlazePass(VkBlazeEncoder enc, VkCommandBuffer cmd, int width, int height,
             int colorFormat, int depthFormat) {
@@ -359,12 +367,17 @@ final class BlazePass implements RenderPass {
             enc.shadowNow(blaze);
         }
         long[] shadow = enc.vertexShadow(blaze.buffer);
+        long handle = shadow != null ? shadow[0] : blaze.buffer;
+        long offset = shadow != null ? shadow[1] : 0L;
+        if (vertexBound && vertexSlot == slot && vertexHandle == handle && vertexOffset == offset) {
+            return;
+        }
+        vertexBound = true;
+        vertexSlot = slot;
+        vertexHandle = handle;
+        vertexOffset = offset;
         try (MemoryStack stack = stackPush()) {
-            if (shadow != null) {
-                vkCmdBindVertexBuffers(cmd, slot, stack.longs(shadow[0]), stack.longs(shadow[1]));
-            } else {
-                vkCmdBindVertexBuffers(cmd, slot, stack.longs(blaze.buffer), stack.longs(0L));
-            }
+            vkCmdBindVertexBuffers(cmd, slot, stack.longs(handle), stack.longs(offset));
         }
         if (bindTrace++ < 6) {
             Blaze.trace("bind vertex slot " + slot + " stride-size " + blaze.size());
@@ -399,13 +412,19 @@ final class BlazePass implements RenderPass {
             enc.shadowNow(blaze);
         }
         long[] shadow = enc.vertexShadow(blaze.buffer);
-        if (shadow != null) {
-            vkCmdBindIndexBuffer(cmd, shadow[0], shadow[1], BlazeState.indexType(type.bytes));
-        } else {
-            vkCmdBindIndexBuffer(cmd, blaze.buffer, 0L, BlazeState.indexType(type.bytes));
-        }
+        long handle = shadow != null ? shadow[0] : blaze.buffer;
+        long offset = shadow != null ? shadow[1] : 0L;
+        int vkType = BlazeState.indexType(type.bytes);
         lastIndex = blaze;
         indexBytes = type.bytes;
+        if (indexBound && indexHandle == handle && indexOffset == offset && indexVkType == vkType) {
+            return;
+        }
+        indexBound = true;
+        indexHandle = handle;
+        indexOffset = offset;
+        indexVkType = vkType;
+        vkCmdBindIndexBuffer(cmd, handle, offset, vkType);
         if (bindTrace++ < 6) {
             Blaze.trace("bind index bytes " + type.bytes + " size " + blaze.size());
         }

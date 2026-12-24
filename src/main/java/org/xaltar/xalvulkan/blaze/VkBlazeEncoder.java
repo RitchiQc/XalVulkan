@@ -62,7 +62,18 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     private int pendingPasses;
     /** Frames Vulkan en vol (pipelining CPU/GPU) : chaque slot a son CB, son fence, son pool et ses arenes. */
-    static final int SLOTS = 2;
+    static final int SLOTS = slots();
+    private static int slots() {
+        String value = System.getenv("XALVULKAN_BLAZE_SLOTS");
+        if (value == null) {
+            return 3;
+        }
+        try {
+            return Math.max(2, Math.min(4, Integer.parseInt(value.trim())));
+        } catch (NumberFormatException error) {
+            return 3;
+        }
+    }
     private static final long SNAPSHOT_BYTES = 16L * 1024 * 1024;
     private static final long STAGING_BYTES = 16L * 1024 * 1024;
     private int setsThisFrame;
@@ -76,6 +87,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         static long bufCreated, itemClosed, cleanupCalls, waitsOnDestroy;
         static long slotWaitNs, sodiumNs, sodiumN, frameMaxNs;
         static long waitCalls, swCopy, swPass, swUpload, swPool, sodiumMerges;
+        static final long[] SODIUM_REGIONS = new long[3];
+        static final long[] SODIUM_DRAWS = new long[3];
+        static final long[] SODIUM_INDICES = new long[3];
         static long frameCpuNs, presentCallNs;
         static long gpuTotalNs, gpuPassN;
         static final Map<String, Long> gpuLabelNs = new java.util.concurrent.ConcurrentHashMap<>();
@@ -113,6 +127,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             passNs = passN = 0L;
             slotWaitNs = sodiumNs = sodiumN = frameMaxNs = 0L;
             waitCalls = swCopy = swPass = swUpload = swPool = sodiumMerges = 0L;
+            java.util.Arrays.fill(SODIUM_REGIONS, 0L);
+            java.util.Arrays.fill(SODIUM_DRAWS, 0L);
+            java.util.Arrays.fill(SODIUM_INDICES, 0L);
             frameCpuNs = presentCallNs = 0L;
             gpuTotalNs = gpuPassN = 0L;
             gpuLabelNs.clear();
@@ -132,7 +149,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         static void report() {
             double fc = Math.max(1L, frameCount);
             StringBuilder sb = new StringBuilder(320);
-            sb.append("frames=").append(frameCount)
+            sb.append("frames=").append(frameCount).append(" slots=").append(SLOTS)
                     .append(" msFrame=").append(String.format(java.util.Locale.ROOT, "%.2f", frameNs / 1e6 / fc))
                     .append(" msMax=").append(Math.round(frameMaxNs / 1e6))
                     .append(" shadowUs=").append(f(shadowNs, frameCount)).append('x').append(shadowN / Math.max(1L, frameCount))
@@ -186,6 +203,25 @@ final class VkBlazeEncoder implements CommandEncoder {
                 java.nio.file.Files.writeString(java.nio.file.Path.of(
                         System.getProperty("java.io.tmpdir"), "xal-perf.txt"), sb.toString());
             } catch (Exception ignored) {
+            }
+            if (SODIUM_REGIONS[0] + SODIUM_REGIONS[1] + SODIUM_REGIONS[2]
+                    + SODIUM_INDICES[0] + SODIUM_INDICES[1] + SODIUM_INDICES[2] > 0L) {
+                String[] names = {"solid", "cutout", "translucent"};
+                StringBuilder sodium = new StringBuilder("window=").append(frameCount);
+                for (int i = 0; i < 3; i++) {
+                    sodium.append(' ').append(names[i]).append("Regions=")
+                            .append(String.format(java.util.Locale.ROOT, "%.1f", SODIUM_REGIONS[i] / fc))
+                            .append(' ').append(names[i]).append("Draws=")
+                            .append(String.format(java.util.Locale.ROOT, "%.1f", SODIUM_DRAWS[i] / fc))
+                            .append(' ').append(names[i]).append("Indices=")
+                            .append(String.format(java.util.Locale.ROOT, "%.0f", SODIUM_INDICES[i] / fc));
+                }
+                try {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(
+                            System.getProperty("java.io.tmpdir"), "xal-sodiumperf.txt"),
+                            sodium.toString());
+                } catch (Exception ignored) {
+                }
             }
             if (GPU_TIME || gpuTotalNs > 0L) {
                 StringBuilder gpu = new StringBuilder("frames=").append(frameCount)

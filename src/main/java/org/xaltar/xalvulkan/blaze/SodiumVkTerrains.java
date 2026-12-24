@@ -51,7 +51,7 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class SodiumVkTerrains {
     private static final XalLog LOG = XalLog.forTag("XalVulkan");
     private static final int STRIDE = 20;
-    private static final int GLOBALS_BYTES = 176;
+    private static final int GLOBALS_BYTES = 192;
     private static final int PUSH_BYTES = 16;
     private static final int RING = 64;
     private static final int INDIRECT_STRIDE = 20;
@@ -82,7 +82,10 @@ public final class SodiumVkTerrains {
     private static int indirectSerial = Integer.MIN_VALUE;
     private static int indirectCursor;
     private static String vertexSource;
-    private static String fragmentSource;
+    private static final String[] fragmentSources = new String[3];
+    private static final boolean FLAT = System.getenv("XALVULKAN_SODIUM_FLAT") != null;
+    private static final boolean NOFOG = System.getenv("XALVULKAN_SODIUM_NOFOG") != null;
+    private static final boolean NOTEX = System.getenv("XALVULKAN_SODIUM_NOTEX") != null;
     private static volatile boolean failed;
 
     private SodiumVkTerrains() {
@@ -151,13 +154,17 @@ public final class SodiumVkTerrains {
         }
         String passTag = pass.isTranslucent() ? "sodium translucent"
                 : pass.supportsFragmentDiscard() ? "sodium cutout" : "sodium solid";
+        int variant = pass.isTranslucent() ? 2 : pass.supportsFragmentDiscard() ? 1 : 0;
         encoder.beginReusablePass(passTag, colorView, depthView);
+        int statRegions = 0;
+        int statDraws = 0;
+        long statIndices = 0L;
         try {
             int serial = encoder.frameSerial();
             int slotIndex = encoder.currentSlot();
             VkCommandBuffer cmd = encoder.commandBuffer();
             long pipeline = pipeline(context, encoder.currentRenderPassHandle(), colorFormat,
-                    depthFormat, pass.getPipeline());
+                    depthFormat, variant, pass.getPipeline());
             int slot = prepareFrame(serial, matrices, fog, atlas.getWidth(0), atlas.getHeight(0),
                     atlas.view, light.view, blockSampler.handle, lightSamplerBlaze.handle);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -210,7 +217,9 @@ public final class SodiumVkTerrains {
                 if (indirectOffset < 0) {
                     continue;
                 }
-                writeIndirect(batch, indirectOffset);
+                statRegions++;
+                statDraws += batch.size;
+                statIndices += writeIndirect(batch, indirectOffset);
                 try (MemoryStack stack = stackPush()) {
                     vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertex.buffer), stack.longs(0L));
                     vkCmdBindIndexBuffer(cmd, elements.buffer, 0L, VK_INDEX_TYPE_UINT32);
@@ -226,6 +235,9 @@ public final class SodiumVkTerrains {
                         INDIRECT_STRIDE);
                 encoder.countDraw();
             }
+            VkBlazeEncoder.Prof.SODIUM_REGIONS[variant] += statRegions;
+            VkBlazeEncoder.Prof.SODIUM_DRAWS[variant] += statDraws;
+            VkBlazeEncoder.Prof.SODIUM_INDICES[variant] += statIndices;
         } catch (Throwable error) {
             encoder.closeLingeringPass();
             throw error;
@@ -256,15 +268,17 @@ public final class SodiumVkTerrains {
         return offset;
     }
 
-    /** Traduit le batch Sodium (pointeurs par commande) en VkDrawIndexedIndirectCommand. */
-    private static void writeIndirect(MultiDrawBatch batch, long offset) {
+    /** Traduit le batch Sodium (pointeurs par commande) en VkDrawIndexedIndirectCommand ; renvoie le total d'indices. */
+    private static long writeIndirect(MultiDrawBatch batch, long offset) {
         ByteBuffer view = indirect.view;
         int base = (int) offset;
         long pointers = batch.pElementPointer;
         long counts = batch.pElementCount;
         long vertices = batch.pBaseVertex;
+        long totalIndices = 0L;
         for (int i = 0; i < batch.size; i++) {
             int indexCount = MemoryUtil.memGetInt(counts + i * 4L);
+            totalIndices += indexCount;
             long element = MemoryUtil.memGetAddress(pointers + i * 8L);
             int baseVertex = MemoryUtil.memGetInt(vertices + i * 4L);
             int at = base + i * INDIRECT_STRIDE;
@@ -274,6 +288,7 @@ public final class SodiumVkTerrains {
             view.putInt(at + 12, baseVertex);
             view.putInt(at + 16, 0);
         }
+        return totalIndices;
     }
 
     private static int prepareFrame(int serial, ChunkRenderMatrices matrices, FogParameters fog,
@@ -323,6 +338,15 @@ public final class SodiumVkTerrains {
         cursor = base + 168;
         view.putFloat(cursor, 1.0f / width);
         view.putFloat(cursor + 4, 1.0f / height);
+        float envStart = fog.environmentalStart();
+        float envScale = 1.0f / Math.max(fog.environmentalEnd() - envStart, 0.0001f);
+        float renderStart = fog.renderStart();
+        float renderScale = 1.0f / Math.max(fog.renderEnd() - renderStart, 0.0001f);
+        cursor = base + 176;
+        view.putFloat(cursor, envScale);
+        view.putFloat(cursor + 4, -envStart * envScale);
+        view.putFloat(cursor + 8, renderScale);
+        view.putFloat(cursor + 12, -renderStart * renderScale);
     }
 
     private static void putMatrix(ByteBuffer view, int offset, Matrix4fc matrix) {
@@ -447,8 +471,9 @@ public final class SodiumVkTerrains {
     }
 
     private static long pipeline(VulkanContext context, long renderPass, int colorFormat,
-            int depthFormat, RenderPipeline source) {
+            int depthFormat, int variant, RenderPipeline source) {
         long key = renderPass * 1000003L + colorFormat * 31L + depthFormat * 131L
+                + variant * 104729L
                 + (source == null ? 0L : System.identityHashCode(source) * 7919L);
         Long cached = pipelines.get(key);
         if (cached != null) {
@@ -456,16 +481,21 @@ public final class SodiumVkTerrains {
         }
         long started = System.nanoTime();
         byte[] vertex = GlslToSpirv.compile("sodium-terrain:v", true, vertexSource());
-        byte[] fragment = GlslToSpirv.compile("sodium-terrain:f", false, fragmentSource());
-        long created = build(context, renderPass, vertex, fragment, source);
+        byte[] fragment = GlslToSpirv.compile("sodium-terrain:f", false, fragmentSource(variant));
+        long created = build(context, renderPass, vertex, fragment, source, variant);
         pipelines.put(key, created);
         LOG.info("Sodium-Vulkan : pipeline terrain cree en "
-                + (System.nanoTime() - started) / 1_000_000 + " ms (rp " + renderPass + ")");
+                + (System.nanoTime() - started) / 1_000_000 + " ms (rp " + renderPass
+                + ", variante " + variantName(variant) + ")");
         return created;
     }
 
+    private static String variantName(int variant) {
+        return variant == 2 ? "translucent" : variant == 1 ? "cutout" : "solid";
+    }
+
     private static long build(VulkanContext context, long renderPass, byte[] vertexSpirv,
-            byte[] fragmentSpirv, RenderPipeline source) {
+            byte[] fragmentSpirv, RenderPipeline source, int variant) {
         VkDevice device = context.device();
         try (MemoryStack stack = stackPush()) {
             LongBuffer out = stack.mallocLong(1);
@@ -497,11 +527,12 @@ public final class SodiumVkTerrains {
                 var viewport = VkPipelineViewportStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO)
                         .viewportCount(1).scissorCount(1);
+                int cullMode = source == null ? VK_CULL_MODE_BACK_BIT
+                        : BlazeState.cullMode(source.isCull());
                 var raster = VkPipelineRasterizationStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
                         .polygonMode(VK_POLYGON_MODE_FILL)
-                        .cullMode(source == null ? VK_CULL_MODE_BACK_BIT
-                                : BlazeState.cullMode(source.isCull()))
+                        .cullMode(cullMode)
                         .frontFace(VK_FRONT_FACE_CLOCKWISE).lineWidth(1.0f);
                 var multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
@@ -509,10 +540,11 @@ public final class SodiumVkTerrains {
                 boolean depthTest = source == null
                         || source.getDepthTestFunction()
                         != com.mojang.blaze3d.platform.DepthTestFunction.NO_DEPTH_TEST;
+                boolean depthWrite = depthTest && source != null && source.isWriteDepth();
                 var depth = VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                         .depthTestEnable(depthTest)
-                        .depthWriteEnable(depthTest && source != null && source.isWriteDepth())
+                        .depthWriteEnable(depthWrite)
                         .depthCompareOp(source == null ? VK_COMPARE_OP_LESS_OR_EQUAL
                                 : BlazeState.compareOp(source.getDepthTestFunction().name()));
                 var blend = source == null ? null : source.getBlendFunction().orElse(null);
@@ -544,6 +576,10 @@ public final class SodiumVkTerrains {
                         .subpass(0);
                 BlazeResources.check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, info, null, out),
                         "vkCreateGraphicsPipelines (sodium-vk)");
+                LOG.info("Sodium-Vulkan : etat " + variantName(variant) + " cull=" + cullMode
+                        + " depthTest=" + depthTest + " depthWrite=" + depthWrite
+                        + " blend=" + (blend != null)
+                        + (FLAT ? " FLAT" : "") + (NOFOG ? " NOFOG" : "") + (NOTEX ? " NOTEX" : ""));
                 return out.get(0);
             } finally {
                 vkDestroyShaderModule(device, vertexModule, null);
@@ -566,11 +602,38 @@ public final class SodiumVkTerrains {
         return vertexSource;
     }
 
-    private static String fragmentSource() {
-        if (fragmentSource == null) {
-            fragmentSource = load("terrain.fsh");
+    private static String fragmentSource(int variant) {
+        int index = variant < 0 || variant >= fragmentSources.length ? 0 : variant;
+        String cached = fragmentSources[index];
+        if (cached != null) {
+            return cached;
         }
-        return fragmentSource;
+        String source;
+        if (FLAT) {
+            source = "#version 450\nlayout(location = 0) out vec4 fragColor;\n"
+                    + "void main() { fragColor = vec4(0.5, 0.5, 0.5, 1.0); }\n";
+        } else {
+            source = load("terrain.fsh").replace("\r\n", "\n");
+            if (index != 1) {
+                source = source.replace(
+                        "    if (u_Region.RegionOffset.w > 0.5 && color.a < CUTOFFS[(v_Material >> 1u) & 3u]) {\n"
+                                + "        discard;\n"
+                                + "    }\n",
+                        "");
+            }
+            if (NOFOG) {
+                source = source.replace(
+                        "    fragColor = vec4(mix(color.rgb, u_Globals.FogColor.rgb, max(envFog, renderFog) * u_Globals.FogColor.a), color.a);",
+                        "    fragColor = color;");
+            }
+            if (NOTEX) {
+                source = source.replace(
+                        "    vec4 color = texture(u_BlockTex, v_TexCoord) * v_Color;",
+                        "    vec4 color = v_Color;");
+            }
+        }
+        fragmentSources[index] = source;
+        return source;
     }
 
     private static String load(String name) {
