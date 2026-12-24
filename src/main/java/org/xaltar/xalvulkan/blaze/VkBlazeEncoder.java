@@ -139,6 +139,19 @@ final class VkBlazeEncoder implements CommandEncoder {
             frameOpen = true;
             snapshotCursor = 0L;
             vertexShadow.clear();
+            shadowPerfFrames++;
+            if (shadowPerfFrames % 200 == 0) {
+                try {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(
+                            System.getProperty("java.io.tmpdir"), "xal-shadowperf.txt"),
+                            "frames=" + shadowPerfFrames + " shadowCalls=" + shadowPerfCalls
+                                    + " shadowBytes=" + shadowPerfBytes
+                                    + " arenaAllocs=" + shadowPerfAllocs + System.lineSeparator());
+                } catch (Exception ignored) {
+                }
+                shadowPerfCalls = 0;
+                shadowPerfBytes = 0;
+            }
             snapshotsThisFrame = 0;
             setsThisFrame = 0;
             drawsThisFrame = 0;
@@ -937,6 +950,10 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;
+    private static long shadowPerfCalls;
+    private static long shadowPerfBytes;
+    private static int shadowPerfAllocs;
+    private static int shadowPerfFrames;
     private final Map<Long, long[]> vertexShadow = new HashMap<>();
     private final Map<Long, java.nio.ByteBuffer> vertexShadowViews = new HashMap<>();
     private final java.util.Set<Long> mappedBuffers = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
@@ -955,8 +972,11 @@ final class VkBlazeEncoder implements CommandEncoder {
             return;
         }
         long need = (source.size() + 255L) & ~255L;
+        shadowPerfCalls++;
+        shadowPerfBytes += need;
         long aligned = (snapshotCursor + 255L) & ~255L;
         if (uniformSnapshot == null || aligned + need > uniformSnapshot.size()) {
+            shadowPerfAllocs++;
             if (uniformSnapshot != null) {
                 graveyard.add(uniformSnapshot);
                 snapshotsThisFrame++;
