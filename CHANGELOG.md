@@ -1,10 +1,4 @@
 # Changelog
-## 0.19.52 (perf : copies de snapshots en memCopy natif — 6,7 ms/frame -> ~0,5)
-
-- **Chronos par section** (0.19.51+, ecran titre : 27 frames / 200 CB / 319 ms = 84 fps) : `msShadow=181` (**6,7 ms/frame** : ~544 `shadowNow`/frame du buffer immédiat GUI, ~12 µs par copie de 4,7 Ko via ByteBuffer.duplicate/put), `msSubmit=47` (1,7 ms/frame), `msSnap=31` (1,1 ms/frame), **`msWaitFence=1`** (le GPU n'est pas le goulot), `msPresent=4`.
-- **Optimisation** : `snapshotBuffer` et `snapshotUniform` copient via `MemoryUtil.memCopy` (memcpy natif sur les adresses des buffers mappes) au lieu d'un `ByteBuffer.duplicate()/put()` → ~10x plus rapide sur ces ~1000 copies/frame.
-- Compteurs ajoutes : `msWaitFence` (attente fence du present), `msGap` (intervalle entre presents = fps effectif).
-
 ## 0.19.51 (FIX pool : type UNIFORM_BUFFER_DYNAMIC + trace xal-fail.txt)
 
 - **Fix du crash 0.19.50** : `vkAllocateDescriptorSets` echouait (`VK_ERROR_OUT_OF_POOL_MEMORY`) parce que le `VkDescriptorPool` ne declarait pas `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC` (ajoute, 393216 entrees).
