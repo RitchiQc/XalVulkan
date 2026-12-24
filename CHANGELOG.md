@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.31 (Phase 2.2 - diagnostic inventaire creatif : dump des sprites GUI qui lisent l'atlas)
+
+- **Resultat du dump 0.19.30** : les draws rendus dans `UI items atlas` sont coherents — PROJ ortho atlas (1/256, translation -1/+1), positions x dans [0..32] pour scissor (0,480), [32..62] pour (32,480), [64..96] pour (64,480)... (grille 16 colonnes de 32px), LIGHT/MV/GLOBALS normaux, aucun NaN. L'atlas est donc dessine correctement en apparence.
+- **Nouveau diagnostic** (sous `XALVULKAN_BLAZE_DUMPPIPE` + `XALVULKAN_BLAZE_TRACE`) : les 3 premiers draws `gui_textured` dont `Sampler0` est `UI items atlas` (les 18 quads des icones) sont dumps dans `%TEMP%\xal-quads.txt` (positions + octets bruts couleur/UV) pour verifier les UV qui lisent l'atlas.
+
 ## 0.19.30 (Phase 2.2 - diagnostic inventaire creatif : dump des draws rendus dans l'atlas)
 
 - **Resultat du run trace 0.19.29** (0 `FAIL`, fermeture propre) : le GUI lie bien l'atlas des icones — `gui_textured tex0=UI items atlas 512x512 ... n=72 target=Main / Color pass 854x480` (18 quads). La frame contient 60 passes `render pass 512x512 -> UI items atlas` (scissor 32x32 en grille de 16 colonnes, `entity_cutout` / `item_entity_translucent_cull`, drawIndexed 36..540), 1 `clear color/depth UI items atlas`, puis le GUI. Tout est emis correctement : le probleme est dans le contenu rendu dans l'atlas ou sa lecture.

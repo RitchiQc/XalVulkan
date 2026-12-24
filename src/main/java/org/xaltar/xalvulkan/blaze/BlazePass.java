@@ -519,6 +519,14 @@ final class BlazePass implements RenderPass {
                 dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
             }
         }
+        if (PIPE_DUMP != null && lastVertex != null && locSeq.contains("gui_textured")
+                && String.valueOf(viewLabels.get("Sampler0")).contains("UI items atlas")) {
+            Integer seen = pipeDumpSeen.get("guisprite");
+            if (seen == null || seen < 3) {
+                pipeDumpSeen.put("guisprite", (seen == null ? 0 : seen) + 1);
+                dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
+            }
+        }
         vkCmdDrawIndexed(cmd, indexCount, Math.max(1, instanceCount), firstIndex, baseVertex, 0);
     }
 
