@@ -25,6 +25,7 @@ public final class BlazeState {
     public static final int BUFFER_INDEX = 64;
     public static final int BUFFER_UNIFORM = 128;
     public static final int BUFFER_UNIFORM_TEXEL = 256;
+    public static final int BUFFER_INDIRECT = 512;
     public static final int TEXTURE_COPY_DST = 1;
     public static final int TEXTURE_COPY_SRC = 2;
     public static final int TEXTURE_BINDING = 4;
@@ -58,6 +59,7 @@ public final class BlazeState {
         if ((usage & BUFFER_INDEX) != 0) bits |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         if ((usage & BUFFER_UNIFORM) != 0) bits |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         if ((usage & BUFFER_UNIFORM_TEXEL) != 0) bits |= VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
+        if ((usage & BUFFER_INDIRECT) != 0) bits |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
         if ((usage & (BUFFER_COPY_DST | BUFFER_MAP_WRITE | BUFFER_HINT_CLIENT_STORAGE)) != 0) {
             bits |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         }
