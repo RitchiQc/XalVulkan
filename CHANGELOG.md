@@ -1,4 +1,10 @@
 # Changelog
+## 0.19.20 (Phase 2.2 - remap de profondeur actif par defaut : icones 3D du GUI)
+
+- **Icones 3D de l'inventaire coupees (blocs partiels)** : le jeu genere ses projections avec la convention OpenGL (`z_ndc` dans [-1, 1]) alors que Vulkan clippe a [0, 1]. Verifie sur la matrice ortho du GUI (`ProjMat` : `m10=-0.0002`, `m14=-1.2`, quad GUI a `z_ndc=+1`) : pour les icones 3D dessinees en ortho, une partie du modele passe sous `z_ndc=0` et est **clippee** -> blocs « partiels ». Le remap `gl_Position.z = z * 0.5 + w * 0.5` existait (`BlazeFeatures.zRemap`, defaut true) mais exigeait en plus la variable d'environnement `XALVULKAN_BLAZE_ZREMAP` -> jamais actif. Il est desormais applique **par defaut** ; `XALVULKAN_BLAZE_NOZREMAP` ou `-Dxalvulkan.blaze.zremap=false` pour revenir en arriere.
+- **Trace** : les passes loggent leur cible (`render pass WxH -> <label>`), pour identifier les passes qui remplissent les atlas (`items`, `gui`, ...).
+- **Contour de bloc (pipeline `lines`)** : verifie sain dans les traces (buffer 48 vertices, `drawIndexed 72`, couleur noire alpha 0x66, topologie `LINE_LIST`) ; a re-tester avec le remap de profondeur actif.
+
 ## 0.19.19 (Phase 2.2 - lightmap retablie sur les entites)
 
 - **Entites trop lumineuses la nuit** : le contournement de 0.19.11 remplacait `texelFetch(Sampler2, UV2 / 16, 0)` par `vec4(1.0)` dans les vertex shaders (pleine lumiere constante) parce que `UV2` arrivait a (0,0) a l'epoque. `UV2` etant corrige depuis 0.19.14 (`R16G16_SINT`) et la lightmap bien liee a `Sampler2` (`Light Texture`, RGBA8 16x16), le contournement est **desactive par defaut** : les entites et les items utilisent la vraie lightmap. `XALVULKAN_BLAZE_NOLIGHTMAP` restaure l'ancien forcage a `vec4(1.0)`.

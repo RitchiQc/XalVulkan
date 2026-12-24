@@ -32,10 +32,10 @@ class BlazeShadersTest {
     }
 
     @Test
-    void leavesGlPositionUntouchedByDefault() {
+    void remapsDepthInVertexShaderByDefault() {
         String glsl = "#version 150\nvoid main() {\n    gl_Position = ProjMat * vec4(Position, 1.0);\n}\n";
-        String patched = BlazeShaders.patch(glsl, true, null, null);
-        assertFalse(patched.contains("gl_Position.z ="));
+        String vertex = BlazeShaders.patch(glsl, true, null, null);
+        assertTrue(vertex.contains("gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5;"));
         assertFalse(BlazeShaders.patch(glsl, false, null, null).contains("gl_Position.z ="));
     }
 

@@ -768,7 +768,8 @@ final class VkBlazeEncoder implements CommandEncoder {
     private RenderPass beginPass(GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth) {
         lockFrame();
-        Blaze.trace("render pass " + colorView.getWidth(0) + "x" + colorView.getHeight(0));
+        Blaze.trace("render pass " + colorView.getWidth(0) + "x" + colorView.getHeight(0) + " -> "
+                + colorView.texture().getLabel());
         if (passCount++ == 0) {
             LOG.info("Blaze3D Vulkan : premiere render pass " + colorView.getWidth(0) + "x"
                     + colorView.getHeight(0));
