@@ -164,7 +164,8 @@ final class VkBlazeEncoder implements CommandEncoder {
                 snapshotsThisFrame++;
             }
             uniformSnapshot = new BlazeResources.BlazeBuffer(context,
-                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE, SNAPSHOT_BYTES, null);
+                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE | BlazeState.BUFFER_VERTEX | BlazeState.BUFFER_INDEX,
+                    SNAPSHOT_BYTES, null);
             snapshotCursor = 0L;
             aligned = 0L;
         }
@@ -945,7 +946,8 @@ final class VkBlazeEncoder implements CommandEncoder {
                 snapshotsThisFrame++;
             }
             uniformSnapshot = new BlazeResources.BlazeBuffer(context,
-                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE, SNAPSHOT_BYTES, null);
+                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE | BlazeState.BUFFER_VERTEX | BlazeState.BUFFER_INDEX,
+                    SNAPSHOT_BYTES, null);
             snapshotCursor = 0L;
             aligned = 0L;
         }

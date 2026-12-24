@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.26 (Phase 2.2 - usage vulkan de l'arene des shadows : vertex + index)
+
+- **Cotour de bloc « ligne a l'infini » (cause reelle)** : le shader minimal (0.19.25) ne change rien, et le buffer est sain au dump -> le probleme est dans ce que le **GPU** lit. L'arene des copies par frame (`uniformSnapshot`, qui sert aussi aux shadows de vertex/index) etait creee avec `BUFFER_UNIFORM | BUFFER_MAP_WRITE` seulement : son `VkBuffer` n'avait **ni `VK_BUFFER_USAGE_VERTEX_BUFFER_BIT` ni `VK_BUFFER_USAGE_INDEX_BUFFER_BIT`** alors qu'on la lie via `vkCmdBindVertexBuffers(..., arena, offset)` / `vkCmdBindIndexBuffer(...)` : **usage non declare = comportement indefini** (le driver tolere par intermittence -> lignes/stares erratiques selon la position). L'arene est desormais creee avec `BUFFER_UNIFORM | BUFFER_MAP_WRITE | BUFFER_VERTEX | BUFFER_INDEX` (+ `TRANSFER_DST`).
+- **Inventaire creatif (« cr »)** : le journal ne contient **aucun `FAIL`** apres la recherche -> aucune exception backend ; les icones 3D du creatif passant par le shadow (arene), ce correctif peut aussi les retablir ; sinon run trace (`XALVULKAN_BLAZE_DUMPPIPE=item_entity`) a prevoir.
+
 ## 0.19.25 (Phase 2.2 - contour de bloc : shader `lines` minimal)
 
 - **Le pipeline `lines` est bien la source de la ligne a l'infini** : avec `XALVULKAN_BLAZE_NOLINES` (draws `lines` sautes) la ligne disparait. Le buffer etant verifie sain (0.19.24), le shader `rendertype_lines.vsh` du jeu est remplace pour ce pipeline par un **shader minimal** (`gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0)`, couleur du sommet * `ColorModulator`, sans epaississement par offset perpendiculaire, sans `gl_VertexIndex % 2`, sans `ScreenSize`). Le contour doit devenir un cube filaire 1 px. Si c'est le cas, le fautif etait dans le shader du jeu / les patchs appliques dessus ; sinon l'etat du pipeline (`cull`/blend/depth) reste a examiner.
