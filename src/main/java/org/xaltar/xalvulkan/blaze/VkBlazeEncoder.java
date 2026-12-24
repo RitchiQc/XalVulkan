@@ -151,6 +151,14 @@ final class VkBlazeEncoder implements CommandEncoder {
                                     + " draws=" + perfDraws + " sets=" + perfSets
                                     + " updDesc=" + perfUpdateDesc + " snaps=" + perfSnapshots
                                     + " submits=" + perfSubmits + " binds=" + perfBinds
+                                    + " msSubmit=" + (perfSubmitNanos / 1000000)
+                                    + " msClean=" + (perfCleanupNanos / 1000000)
+                                    + " msForget=" + (perfForgetNanos / 1000000) + "x" + perfForgots
+                                    + " msShadow=" + (perfShadowNanos / 1000000)
+                                    + " msSnap=" + (perfSnapNanos / 1000000)
+                                    + " msPresent=" + (perfPresentNanos / 1000000) + "x" + perfPresents
+                                    + " msWaitFence=" + (perfWaitFenceNanos / 1000000)
+                                    + " msGap=" + (perfPresentGapNanos / 1000000)
                                     + System.lineSeparator());
                 } catch (Exception ignored) {
                 }
@@ -162,6 +170,16 @@ final class VkBlazeEncoder implements CommandEncoder {
                 perfSnapshots = 0;
                 perfSubmits = 0;
                 perfBinds = 0;
+                perfSubmitNanos = 0;
+                perfCleanupNanos = 0;
+                perfForgetNanos = 0;
+                perfShadowNanos = 0;
+                perfSnapNanos = 0;
+                perfPresentNanos = 0;
+                perfWaitFenceNanos = 0;
+                perfPresentGapNanos = 0;
+                perfForgots = 0;
+                perfPresents = 0;
             }
             snapshotsThisFrame = 0;
             setsThisFrame = 0;
@@ -250,6 +268,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Copie immediate des octets d'un slice d'uniform dans un buffer interne : le ring DynamicUniforms du jeu peut reecrire le source avant l'execution du draw. */
     long[] snapshotUniform(BlazeResources.BlazeBuffer source, long offset, long length) { perfSnapshots++;
+        long tU = System.nanoTime();
         ByteBuffer view = source.view;
         long size = Math.max(16L, Math.min(65536L, length));
         if (view == null || offset < 0L || offset >= view.capacity()) {
@@ -269,12 +288,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             aligned = 0L;
         }
         int count = (int) Math.min(size, view.capacity() - offset);
-        ByteBuffer src = view.duplicate();
-        src.position((int) offset).limit((int) offset + count);
-        ByteBuffer dst = uniformSnapshot.view.duplicate();
-        dst.position((int) aligned);
-        dst.put(src);
+        org.lwjgl.system.MemoryUtil.memCopy(org.lwjgl.system.MemoryUtil.memAddress(view) + offset,
+                org.lwjgl.system.MemoryUtil.memAddress(uniformSnapshot.view) + aligned, count);
         snapshotCursor = aligned + need;
+        perfSnapNanos += System.nanoTime() - tU;
         return new long[] {uniformSnapshot.buffer, aligned, need};
     }
 
@@ -317,6 +334,8 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Oublie une image/vue detruite (layout + framebuffers susceptibles de la referencer). */
     void forget(long handle) {
+        perfForgots++;
+        long tF = System.nanoTime();
         ring("forget image " + handle + " (caches framebuffers=" + framebuffers.size()
                 + " attachmentViews=" + attachmentViews.size() + ")");
         layouts.remove(handle);
@@ -341,6 +360,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                 destroy.run();
             }
         }
+        perfForgetNanos += System.nanoTime() - tF;
     }
 
     long currentRenderPassHandle() {
@@ -773,7 +793,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
-    private void submitAndWaitLocked() { perfSubmits++;
+    private void submitAndWaitLocked() { perfSubmits++; long tS = System.nanoTime();
         if (!frameOpen) {
             return;
         }
@@ -799,6 +819,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             Blaze.trace("submitAndWait waitIdle resultat " + waitResult);
         }
         cleanup();
+        perfSubmitNanos += System.nanoTime() - tS;
     }
 
     void cleanup() {
@@ -806,6 +827,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             return;
         }
         cleaningUp = true;
+        long tC = System.nanoTime();
         try {
             List<AutoCloseable> items = new ArrayList<>(graveyard);
             graveyard.clear();
@@ -825,6 +847,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             }
         } finally {
             cleaningUp = false;
+            perfCleanupNanos += System.nanoTime() - tC;
         }
     }
 
@@ -1131,6 +1154,16 @@ final class VkBlazeEncoder implements CommandEncoder {
     static long perfSnapshots;
     static long perfSubmits;
     static long perfBinds;
+    static long perfSubmitNanos;
+    static long perfCleanupNanos;
+    static long perfForgetNanos;
+    static long perfShadowNanos;
+    static long perfSnapNanos;
+    static long perfPresentNanos;
+    static long perfWaitFenceNanos;
+    static long perfPresentGapNanos;
+    static int perfForgots;
+    static int perfPresents;
     private final Map<Long, long[]> vertexShadow = new HashMap<>();
     private final Map<Long, java.nio.ByteBuffer> vertexShadowViews = new HashMap<>();
     private final java.util.Set<Long> mappedBuffers = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
@@ -1148,6 +1181,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (source.view == null || source.size() <= 0L || source.size() > SHADOW_MAX_BYTES) {
             return;
         }
+        long tSh = System.nanoTime();
         long need = (source.size() + 255L) & ~255L;
         shadowPerfCalls++;
         perfSnapshots++;
@@ -1165,14 +1199,12 @@ final class VkBlazeEncoder implements CommandEncoder {
             snapshotCursor = 0L;
             aligned = 0L;
         }
-        ByteBuffer src = source.view.duplicate();
-        src.clear();
-        ByteBuffer dst = uniformSnapshot.view.duplicate();
-        dst.position((int) aligned);
-        dst.put(src);
+        org.lwjgl.system.MemoryUtil.memCopy(org.lwjgl.system.MemoryUtil.memAddress(source.view),
+                org.lwjgl.system.MemoryUtil.memAddress(uniformSnapshot.view) + aligned, source.size());
         snapshotCursor = aligned + need;
         vertexShadow.put(source.buffer, new long[] {uniformSnapshot.buffer, aligned});
         vertexShadowViews.put(source.buffer, uniformSnapshot.view);
+        perfShadowNanos += System.nanoTime() - tSh;
     }
 
     /** Ombre (buffer de l'arene, offset) du dernier contenu ecrit dans ce buffer pendant la frame, ou null. */

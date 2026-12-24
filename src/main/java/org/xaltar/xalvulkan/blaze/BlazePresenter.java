@@ -56,6 +56,7 @@ final class BlazePresenter implements AutoCloseable {
     private int atlasDumps;
     private int presentCount;
     private int followUpFrame;
+    private long lastPresentNanos;
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
         this.enc = enc;
@@ -204,13 +205,16 @@ final class BlazePresenter implements AutoCloseable {
                     .pWaitSemaphores(wait).pWaitDstStageMask(stages)
                     .pCommandBuffers(buffers).pSignalSemaphores(signal);
             Blaze.trace("present soumission");
+            long tP = System.nanoTime();
             int presentSubmit = vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence());
             if (presentSubmit != VK_SUCCESS) {
                 enc.dumpRing("present vkQueueSubmit resultat " + presentSubmit);
                 BlazeResources.check(presentSubmit, "vkQueueSubmit (blaze present)");
             }
+            long tFW = System.nanoTime();
             BlazeResources.check(vkWaitForFences(vk, swapchain.fence(), true, ~0L),
                     "vkWaitForFences (blaze present)");
+            VkBlazeEncoder.perfWaitFenceNanos += System.nanoTime() - tFW;
             BlazeResources.check(vkResetFences(vk, swapchain.fence()), "vkResetFences (blaze)");
             enc.endFrame();
             VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
@@ -222,6 +226,13 @@ final class BlazePresenter implements AutoCloseable {
             } else if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + result + ")");
             }
+            VkBlazeEncoder.perfPresentNanos += System.nanoTime() - tP;
+            VkBlazeEncoder.perfPresents++;
+            long nowP = System.nanoTime();
+            if (lastPresentNanos != 0L) {
+                VkBlazeEncoder.perfPresentGapNanos += nowP - lastPresentNanos;
+            }
+            lastPresentNanos = nowP;
         }
         enc.releaseFrameResources();
         if (swapchainOutOfDate) {
