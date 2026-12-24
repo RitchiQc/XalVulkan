@@ -105,13 +105,41 @@ final class BlazeResources {
     }
 
     private static boolean memoryTypesLogged;
+    private static boolean deviceMemoryLogged;
+    private static boolean deviceMemoryFallbackLogged;
+    private static final boolean DEVICE_BUFFERS =
+            flag("xalvulkan.blaze.devicebuffers", "XALVULKAN_BLAZE_DEVICEBUFFERS");
+
+    static boolean deviceBuffersEnabled() {
+        return DEVICE_BUFFERS;
+    }
+
+    private static boolean flag(String property, String env) {
+        String value = System.getProperty(property);
+        if (value == null) {
+            value = System.getenv(env);
+        }
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        return !(trimmed.equalsIgnoreCase("false") || trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("no") || trimmed.equals("0"));
+    }
 
     /**
      * Type de memoire pour un usage donne. Priorite au type "hote" exact (HOST_VISIBLE|HOST_COHERENT sans
      * DEVICE_LOCAL) comme VulkanMod : memoire systeme cachee ; sinon on tombe sur la BAR (write-combined),
      * dont les lectures CPU sont tres lentes (snapshots d'uniformes ~1 µs).
+     * Si {@code preferDeviceLocal}, prefere un type DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT (VRAM mappee
+     * type BAR/ReBAR) pour les buffers de geometrie Sodium lus intensivement par le GPU.
      */
     static int memoryType(VulkanContext context, int typeBits, int flags, MemoryStack stack) {
+        return memoryType(context, typeBits, flags, stack, false);
+    }
+
+    private static int memoryType(VulkanContext context, int typeBits, int flags, MemoryStack stack,
+            boolean preferDeviceLocal) {
         VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.calloc(stack);
         vkGetPhysicalDeviceMemoryProperties(context.physical(), properties);
         if (!memoryTypesLogged) {
@@ -124,6 +152,26 @@ final class BlazeResources {
             }
             LOG.info(sb.toString());
             VkBlazeEncoder.Prof.memInfo = sb.substring("Blaze3D Vulkan : types de memoire".length()).trim();
+        }
+        if (preferDeviceLocal) {
+            int wanted = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                    | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            for (int index = 0; index < properties.memoryTypeCount(); index++) {
+                int propertyFlags = properties.memoryTypes(index).propertyFlags();
+                if ((typeBits & (1 << index)) != 0 && (propertyFlags & wanted) == wanted) {
+                    if (!deviceMemoryLogged) {
+                        deviceMemoryLogged = true;
+                        LOG.info("Blaze3D Vulkan : buffers device-local type #" + index
+                                + " flags=0x" + Integer.toHexString(propertyFlags)
+                                + " heap " + properties.memoryTypes(index).heapIndex());
+                    }
+                    return index;
+                }
+            }
+            if (!deviceMemoryFallbackLogged) {
+                deviceMemoryFallbackLogged = true;
+                LOG.info("Blaze3D Vulkan : aucun type device-local hote coherent, repli memoire hote");
+            }
         }
         // 1) priorite au type hote COHERENT **et CACHE** (HOST_CACHED) : sur ce GPU le type coherent simple
         //    (#1=0x6) est non cache -> lectures/ecritures CPU tres lentes (snapshots d'uniformes ~1 µs).
@@ -171,6 +219,10 @@ final class BlazeResources {
         }
 
         BlazeBuffer(VulkanContext context, int usage, long size, ByteBuffer upload) {
+            this(context, usage, size, upload, false);
+        }
+
+        BlazeBuffer(VulkanContext context, int usage, long size, ByteBuffer upload, boolean preferDeviceLocal) {
             super(usage, size);
             VkBlazeEncoder.Prof.bufCreated++;
             int index = ++bufferCount;
@@ -195,7 +247,8 @@ final class BlazeResources {
                 VkMemoryAllocateInfo allocate = VkMemoryAllocateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
                         .allocationSize(requirements.size())
-                        .memoryTypeIndex(memoryType(context, requirements.memoryTypeBits(), flags, stack));
+                        .memoryTypeIndex(memoryType(context, requirements.memoryTypeBits(), flags, stack,
+                                preferDeviceLocal));
                 LongBuffer memoryOut = stack.mallocLong(1);
                 check(vkAllocateMemory(device, allocate, null, memoryOut), "vkAllocateMemory (blaze)");
                 memory = memoryOut.get(0);

@@ -23,7 +23,22 @@ import static org.lwjgl.vulkan.VK10.vkCmdDrawIndexedIndirect;
  * Aucun second device, aucune interop GL.
  */
 public final class BlazeVulkanBridge {
+    private static final boolean STAGING_COPY = enabled("xalvulkan.blaze.stagingcopy", "XALVULKAN_BLAZE_STAGINGCOPY");
+
     private BlazeVulkanBridge() {
+    }
+
+    private static boolean enabled(String property, String env) {
+        String value = System.getProperty(property);
+        if (value == null) {
+            value = System.getenv(env);
+        }
+        if (value == null) {
+            return true;
+        }
+        String trimmed = value.trim();
+        return !(trimmed.equalsIgnoreCase("false") || trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("no") || trimmed.equals("0"));
     }
 
     /** Cible de la frame au moment du rendu externe : images/views bruts et formats Vulkan. */
@@ -120,12 +135,28 @@ public final class BlazeVulkanBridge {
 
     /** Buffer Vulkan hote mappe (usage Blaze3D) pour un module externe (Sodium). */
     public static GpuBuffer createBuffer(String label, long size, int usage) {
-        return new BlazeResources.BlazeBuffer(context(), usage, size, null);
+        return new BlazeResources.BlazeBuffer(context(), usage, size, null,
+                BlazeResources.deviceBuffersEnabled());
     }
 
     /** Vue mappee d un buffer Blaze3D (memoire hote coherente), ou null. */
     public static ByteBuffer mappedView(GpuBuffer buffer) {
         return buffer instanceof BlazeResources.BlazeBuffer blaze ? blaze.view : null;
+    }
+
+    /**
+     * Copie ordonnee source -> destination via staging GPU de la frame courante (sans attendre les
+     * frames en vol). Renvoie false si la copie doit se faire en repli CPU (render pass ouverte, etc.).
+     */
+    public static boolean copyBuffer(GpuBuffer source, long sourceOffset, GpuBuffer destination,
+            long destinationOffset, long length) {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        if (!STAGING_COPY || encoder == null || length <= 0L || length > Integer.MAX_VALUE
+                || !(source instanceof BlazeResources.BlazeBuffer from)
+                || !(destination instanceof BlazeResources.BlazeBuffer to)) {
+            return false;
+        }
+        return encoder.stageBufferCopy(from, sourceOffset, to, destinationOffset, (int) length);
     }
 
     /** Attend que les frames precedentes aient fini de lire les buffers avant une ecriture CPU (uploads Sodium). */

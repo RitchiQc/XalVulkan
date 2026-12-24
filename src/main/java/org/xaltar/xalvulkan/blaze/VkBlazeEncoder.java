@@ -90,6 +90,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         static long bufCreated, itemClosed, cleanupCalls, waitsOnDestroy;
         static long slotWaitNs, sodiumNs, sodiumN, frameMaxNs;
         static long waitCalls, swCopy, swPass, swUpload, swPool, sodiumMerges;
+        static long slotOpenWaitNs, uploadWaitNs, uploadWaits;
         static final long[] SODIUM_REGIONS = new long[3];
         static final long[] SODIUM_DRAWS = new long[3];
         static final long[] SODIUM_INDICES = new long[3];
@@ -129,6 +130,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             mapN = fenceN = fenceNs = 0L;
             passNs = passN = 0L;
             slotWaitNs = sodiumNs = sodiumN = frameMaxNs = 0L;
+            slotOpenWaitNs = uploadWaitNs = uploadWaits = 0L;
             waitCalls = swCopy = swPass = swUpload = swPool = sodiumMerges = 0L;
             java.util.Arrays.fill(SODIUM_REGIONS, 0L);
             java.util.Arrays.fill(SODIUM_DRAWS, 0L);
@@ -182,6 +184,10 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .append(" khrUs=").append(f(khrNs, frameCount))
                     .append(" waitFenceUs=").append(f(waitFenceNs, frameCount))
                     .append(" slotWaitUs=").append(f(slotWaitNs, frameCount))
+                    .append(" slotOpenWaitUs=").append(f(slotOpenWaitNs, frameCount))
+                    .append(" uploadWaitUs=").append(f(uploadWaitNs, frameCount))
+                    .append(" uploadWaits=").append(Math.round(uploadWaits / fc))
+                    .append(" deviceBuffers=").append(BlazeResources.deviceBuffersEnabled() ? 1 : 0)
                     .append(" sodiumUs=").append(f(sodiumNs, frameCount)).append('x').append(sodiumN / Math.max(1L, frameCount))
                     .append(" sodiumMerge=").append(Math.round(sodiumMerges / fc))
                     .append(" waitCalls=").append(String.format(java.util.Locale.ROOT, "%.1f", waitCalls / fc))
@@ -454,7 +460,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (slot.fencePending) {
             long pW = System.nanoTime();
             BlazeResources.check(vkWaitForFences(vk, slot.fence, true, ~0L), "vkWaitForFences (blaze slot)");
-            Prof.slotWaitNs += System.nanoTime() - pW;
+            long waited = System.nanoTime() - pW;
+            Prof.slotWaitNs += waited;
+            Prof.slotOpenWaitNs += waited;
             BlazeResources.check(vkResetFences(vk, slot.fence), "vkResetFences (blaze slot)");
             slot.fencePending = false;
             cleanupSlot(slot);
@@ -1287,6 +1295,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Attend le fence d'un slot avant sa reutilisation (pipelining 2 frames). */
     private void awaitOtherSlotsForUpload() {
+        Prof.uploadWaits++;
         for (int i = 0; i < SLOTS; i++) {
             if (i == activeSlot) {
                 continue;
@@ -1297,7 +1306,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             }
             long pW = System.nanoTime();
             BlazeResources.check(vkWaitForFences(vk, slot.fence, true, ~0L), "vkWaitForFences (upload)");
-            Prof.slotWaitNs += System.nanoTime() - pW;
+            long waited = System.nanoTime() - pW;
+            Prof.slotWaitNs += waited;
+            Prof.uploadWaitNs += waited;
             BlazeResources.check(vkResetFences(vk, slot.fence), "vkResetFences (upload)");
             slot.fencePending = false;
             cleanupSlot(slot);
@@ -1883,6 +1894,64 @@ final class VkBlazeEncoder implements CommandEncoder {
             other.vertexShadowViews.remove(buffer.buffer);
         }
         return true;
+    }
+
+    /**
+     * Copie CPU source -> staging du slot courant -> vkCmdCopyBuffer vers destination dans la frame
+     * courante : l'ordre GPU garantit que les frames precedentes lisent encore leurs anciennes donnees,
+     * sans attendre leurs fences (contrairement a un memCopy CPU dans le buffer destination).
+     */
+    boolean stageBufferCopy(BlazeResources.BlazeBuffer source, long sourceOffset,
+            BlazeResources.BlazeBuffer destination, long destinationOffset, int length) {
+        lockFrame();
+        try {
+            closeLingeringPass();
+            if (currentRenderPass != 0 || source.view == null || destination.view == null || length <= 0
+                    || sourceOffset < 0L || destinationOffset < 0L
+                    || sourceOffset + length > source.view.capacity()
+                    || destinationOffset + length > destination.view.capacity()) {
+                return false;
+            }
+            long aligned = stagingAlloc(length);
+            if (aligned < 0L) {
+                return false;
+            }
+            FrameSlot slot = slots[activeSlot];
+            ByteBuffer src = source.view.duplicate();
+            src.position((int) sourceOffset).limit((int) (sourceOffset + length));
+            ByteBuffer dst = slot.staging.view.duplicate();
+            dst.position((int) aligned);
+            dst.put(src);
+            VkCommandBuffer cb = frame();
+            try (MemoryStack stack = stackPush()) {
+                VkBufferCopy.Buffer region = VkBufferCopy.calloc(1, stack);
+                region.get(0).srcOffset(aligned).dstOffset(destinationOffset).size(length);
+                vkCmdCopyBuffer(cb, slot.staging.buffer, destination.buffer, region);
+                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
+                barrier.get(0).sType(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT
+                                | VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT
+                                | VK_ACCESS_INDIRECT_COMMAND_READ_BIT)
+                        .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                        .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                        .buffer(destination.buffer).offset(destinationOffset).size(length);
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+                                | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                                | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                        0, null, barrier, null);
+            }
+            slot.stagingCursor = aligned + length;
+            Prof.stagingN++;
+            for (FrameSlot other : slots) {
+                other.vertexShadow.remove(destination.buffer);
+                other.vertexShadowViews.remove(destination.buffer);
+            }
+            return true;
+        } finally {
+            unlockFrame();
+        }
     }
 
     private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;

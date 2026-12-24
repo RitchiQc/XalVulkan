@@ -8,8 +8,7 @@ layout(location = 3) flat in uint v_Material;
 layout(location = 0) out vec4 fragColor;
 
 layout(set = 0, binding = 0, std140) uniform Globals {
-    mat4 Projection;
-    mat4 ModelView;
+    mat4 MVP;
     vec4 FogColor;
     vec2 EnvironmentFog;
     vec2 RenderFog;

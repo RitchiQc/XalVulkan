@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.71 (test perf : attentes d'upload, copie GPU staging, buffers device-local opt-in, MVP)
+
+- **Attentes CPU separees** : `xal-perf.txt` distingue `slotOpenWaitUs` (fence de slot a l'ouverture de frame) et `uploadWaitUs`/`uploadWaits` (attentes d'upload Sodium) ; `deviceBuffers=0|1` indique l'option active.
+- **Copie GPU ordonnee Sodium** : `SodiumVkCommandList.copyBufferSubData` passe par `BlazeVulkanBridge.copyBuffer` -> snapshot dans le staging du slot courant + `vkCmdCopyBuffer`/barriere dans le command buffer courant, sans attendre les autres slots (repli `awaitUploadSafety` + memCopy si render pass ouverte ou staging plein ; `-Dxalvulkan.blaze.stagingcopy=0` desactive la copie GPU).
+- **Buffers device-local (opt-in test)** : `-Dxalvulkan.blaze.devicebuffers=1` (ou `XALVULKAN_BLAZE_DEVICEBUFFERS=1`, defaut 0) alloue les buffers Sodium via un type `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` s'il existe (log du type choisi), sinon repli memoire hote ; `=0` conserve le comportement 0.19.70.
+- **Matrice MVP precalculee** : `Globals` Sodium ne porte plus `Projection` + `ModelView` mais un seul `mat4 MVP` calcule par JOML (UBO 128 octets), le vertex shader fait une seule multiplication matrice-vecteur par sommet.
+
+
 ## 0.19.70 (options JVM pour les diagnostics perf)
 
 - `-Dxalvulkan.blaze.slots=2|3|4` (ou `XALVULKAN_BLAZE_SLOTS`) pour A/B le nombre de frames Vulkan en vol (defaut 3).

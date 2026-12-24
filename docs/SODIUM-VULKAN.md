@@ -87,3 +87,9 @@ Lumiere : `lightUV = a_LightAndData.xy / 256.0`.
 
 - `-Dxalvulkan.blaze.slots=2|3|4` (ou `XALVULKAN_BLAZE_SLOTS`) pour A/B le nombre de frames Vulkan en vol (defaut 3).
 - `-Dxalvulkan.sodium.flat=1`, `-Dxalvulkan.sodium.nofog=1`, `-Dxalvulkan.sodium.notex=1` (ou `XALVULKAN_SODIUM_*`) pour attribuer le cout GPU de la passe Sodium.
+## 0.19.71 (test perf : attentes d'upload, copie GPU staging, buffers device-local opt-in, MVP)
+
+- `xal-perf.txt` separe `slotOpenWaitUs` (fence de slot a l'ouverture de frame) et `uploadWaitUs`/`uploadWaits` (attentes d'upload Sodium) ; `deviceBuffers=0|1` indique l'option active.
+- `SodiumVkCommandList.copyBufferSubData` utilise `BlazeVulkanBridge.copyBuffer` : snapshot dans le staging du slot courant + `vkCmdCopyBuffer`/barriere dans la frame courante, sans attendre les autres slots (repli `awaitUploadSafety` + memCopy si render pass ouverte, staging plein, ou `-Dxalvulkan.blaze.stagingcopy=0`).
+- `-Dxalvulkan.blaze.devicebuffers=1` (ou `XALVULKAN_BLAZE_DEVICEBUFFERS=1`, defaut 0) alloue les buffers Sodium via un type `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` s'il existe (log du type retenu), sinon repli memoire hote.
+- Terrain Sodium : `Globals` ne porte plus que `mat4 MVP` (UBO 128 octets) calcule par JOML cote CPU, une seule multiplication matrice-vecteur par sommet dans `terrain.vsh`.

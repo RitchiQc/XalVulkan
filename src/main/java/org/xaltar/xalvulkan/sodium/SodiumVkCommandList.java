@@ -126,6 +126,9 @@ public final class SodiumVkCommandList implements CommandList {
                 || readOffset + bytes > sv.capacity() || writeOffset + bytes > dv.capacity()) {
             return;
         }
+        if (BlazeVulkanBridge.copyBuffer(source, readOffset, target, writeOffset, bytes)) {
+            return;
+        }
         BlazeVulkanBridge.awaitUploadSafety();
         MemoryUtil.memCopy(MemoryUtil.memAddress(sv, (int) readOffset),
                 MemoryUtil.memAddress(dv, (int) writeOffset), bytes);

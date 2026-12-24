@@ -12,8 +12,7 @@ layout(location = 2) out vec2 v_FragDistance;
 layout(location = 3) flat out uint v_Material;
 
 layout(set = 0, binding = 0, std140) uniform Globals {
-    mat4 Projection;
-    mat4 ModelView;
+    mat4 MVP;
     vec4 FogColor;
     vec2 EnvironmentFog;
     vec2 RenderFog;
@@ -52,7 +51,7 @@ void main() {
     vec3 position = local + u_Region.RegionOffset.xyz + vec3(rel) * 16.0;
 
     v_FragDistance = vec2(max(length(position.xz), abs(position.y)), length(position));
-    gl_Position = u_Globals.Projection * u_Globals.ModelView * vec4(position, 1.0);
+    gl_Position = u_Globals.MVP * vec4(position, 1.0);
 
     vec2 tex = vec2(texCoordOf(a_TexCoord.x), texCoordOf(a_TexCoord.y));
     vec2 bias = vec2(biasOf(a_TexCoord.x), biasOf(a_TexCoord.y));

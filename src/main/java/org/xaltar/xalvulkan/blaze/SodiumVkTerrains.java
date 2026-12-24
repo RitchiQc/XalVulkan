@@ -22,6 +22,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.terrain.TerrainRenderPass;
 import net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import net.minecraft.client.Minecraft;
+import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -51,7 +52,7 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class SodiumVkTerrains {
     private static final XalLog LOG = XalLog.forTag("XalVulkan");
     private static final int STRIDE = 20;
-    private static final int GLOBALS_BYTES = 192;
+    private static final int GLOBALS_BYTES = 128;
     private static final int PUSH_BYTES = 16;
     private static final int RING = 64;
     private static final int INDIRECT_STRIDE = 20;
@@ -66,6 +67,7 @@ public final class SodiumVkTerrains {
     }
 
     private static VulkanContext owner;
+    private static final Matrix4f MVP = new Matrix4f();
     private static long setLayout;
     private static long pipelineLayout;
     private static long descriptorPool;
@@ -330,32 +332,32 @@ public final class SodiumVkTerrains {
             int atlasWidth, int atlasHeight) {
         ByteBuffer view = uniforms.view;
         int base = slot * GLOBALS_BYTES;
-        putMatrix(view, base, matrices.projection());
-        putMatrix(view, base + 64, matrices.modelView());
-        int cursor = base + 128;
+        MVP.set(matrices.projection()).mul(matrices.modelView());
+        putMatrix(view, base, MVP);
+        int cursor = base + 64;
         view.putFloat(cursor, fog.red());
         view.putFloat(cursor + 4, fog.green());
         view.putFloat(cursor + 8, fog.blue());
         view.putFloat(cursor + 12, fog.alpha());
-        cursor = base + 144;
+        cursor = base + 80;
         view.putFloat(cursor, fog.environmentalStart());
         view.putFloat(cursor + 4, fog.environmentalEnd());
-        cursor = base + 152;
+        cursor = base + 88;
         view.putFloat(cursor, fog.renderStart());
         view.putFloat(cursor + 4, fog.renderEnd());
         float width = Math.max(1, atlasWidth);
         float height = Math.max(1, atlasHeight);
-        cursor = base + 160;
+        cursor = base + 96;
         view.putFloat(cursor, 1.0f / 32768.0f - (1.0f / width) / 256.0f);
         view.putFloat(cursor + 4, 1.0f / 32768.0f - (1.0f / height) / 256.0f);
-        cursor = base + 168;
+        cursor = base + 104;
         view.putFloat(cursor, 1.0f / width);
         view.putFloat(cursor + 4, 1.0f / height);
         float envStart = fog.environmentalStart();
         float envScale = 1.0f / Math.max(fog.environmentalEnd() - envStart, 0.0001f);
         float renderStart = fog.renderStart();
         float renderScale = 1.0f / Math.max(fog.renderEnd() - renderStart, 0.0001f);
-        cursor = base + 176;
+        cursor = base + 112;
         view.putFloat(cursor, envScale);
         view.putFloat(cursor + 4, -envStart * envScale);
         view.putFloat(cursor + 8, renderScale);
@@ -606,8 +608,8 @@ public final class SodiumVkTerrains {
             String source = load("terrain.vsh");
             if (BlazeFeatures.zRemap) {
                 source = source.replace(
-                        "gl_Position = u_Globals.Projection * u_Globals.ModelView * vec4(position, 1.0);",
-                        "gl_Position = u_Globals.Projection * u_Globals.ModelView * vec4(position, 1.0);\n"
+                        "gl_Position = u_Globals.MVP * vec4(position, 1.0);",
+                        "gl_Position = u_Globals.MVP * vec4(position, 1.0);\n"
                                 + "    gl_Position.z = gl_Position.z * 0.5 + gl_Position.w * 0.5;");
             }
             vertexSource = source;
