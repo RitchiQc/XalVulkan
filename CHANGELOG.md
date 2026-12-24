@@ -1,4 +1,12 @@
 # Changelog
+## 0.19.39 (Phase 2.2 - FIX inventaire creatif : shadow des buffers ecrits par mapping)
+
+- **Cause racine de l'inventaire** : le dump 0.19.38 montre `shadow=false` pour les draws `gui_textured_premultiplied_alpha` (les icones), alors que les passes de l'atlas ont `shadow=true`. Le buffer immediat du GUI est ecrit par **mapping** (`mapBuffer`), pas par `writeToBuffer` → aucun snapshot n'etait pris → le GPU lisait le contenu **relu plus tard dans la frame** (le meme buffer est reecrit pour les sprites suivants) → seuls ~2 quads sur 36 correspondaient (slot 0 et 1 visibles, slots 2..8 vides dans `xal-frame.raw`).
+- **Correctif** :
+  - `BlazePass.setVertexBuffer` / `setIndexBuffer` : si le buffer n'a pas de shadow, `enc.shadowNow(blaze)` prend un snapshot immediat de son contenu avant de binder (comme pour les buffers ecrits par `writeToBuffer`).
+  - `VkBlazeEncoder.mapBuffer` et `copyToBuffer` : invalident le shadow du buffer (son contenu va changer) → le prochain `setVertexBuffer`/`setIndexBuffer` en reprend un.
+  - `shadowNow` : point d'entree package-private vers `snapshotBuffer`.
+
 ## 0.19.38 (Phase 2.2 - diagnostic inventaire : dump du shadow reellement lie au GPU)
 
 - **Resultat du dump 0.19.37** (`xal-frame.raw`, 854x480) : la projection GUI du jeu couvre 427x240 (GUI scale 2) → les quads a (125..269, 70..142) sont a l'ecran en x 250..538, y 140..284 (dans le panneau). Zoom ASCII des slots de la grille : **slot 0 et slot 1 = icones nettes, slots 2..8 = vides** → le draw `n=216` ne rend que ~2 quads sur 36 alors que la source contient les 36 UV correctes.

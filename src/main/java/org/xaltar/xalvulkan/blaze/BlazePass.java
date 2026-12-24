@@ -313,6 +313,10 @@ final class BlazePass implements RenderPass {
         }
         lastVertex = blaze;
         long[] shadow = enc.vertexShadow(blaze.buffer);
+        if (shadow == null) {
+            enc.shadowNow(blaze);
+            shadow = enc.vertexShadow(blaze.buffer);
+        }
         try (MemoryStack stack = stackPush()) {
             if (shadow != null) {
                 vkCmdBindVertexBuffers(cmd, slot, stack.longs(shadow[0]), stack.longs(shadow[1]));
@@ -343,6 +347,10 @@ final class BlazePass implements RenderPass {
             return;
         }
         long[] shadow = enc.vertexShadow(blaze.buffer);
+        if (shadow == null) {
+            enc.shadowNow(blaze);
+            shadow = enc.vertexShadow(blaze.buffer);
+        }
         if (shadow != null) {
             vkCmdBindIndexBuffer(cmd, shadow[0], shadow[1], BlazeState.indexType(type.bytes));
         } else {

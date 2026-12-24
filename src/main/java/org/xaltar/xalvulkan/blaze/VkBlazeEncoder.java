@@ -972,6 +972,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         return vertexShadowViews.get(buffer);
     }
 
+    /** Snapshot a la demande : les buffers ecrits par mapping (mapBuffer) n'ont pas de writeToBuffer. */
+    void shadowNow(BlazeResources.BlazeBuffer source) {
+        snapshotBuffer(source);
+    }
+
     /** Buffer cree par un autre backend (GL) : repli propre au lieu d'une exception. */
     private static void foreign(String operation) {
         Blaze.fail(new IllegalStateException("Blaze3D Vulkan " + operation
@@ -1005,6 +1010,8 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         ByteBuffer view = buffer.view.duplicate();
         view.order(java.nio.ByteOrder.nativeOrder());
+        vertexShadow.remove(buffer.buffer);
+        vertexShadowViews.remove(buffer.buffer);
         int offset = (int) slice.offset();
         view.position(offset);
         view.limit((int) Math.min(buffer.view.capacity(), offset + slice.length()));
@@ -1031,6 +1038,8 @@ final class VkBlazeEncoder implements CommandEncoder {
         src.position((int) source.offset());
         src.limit((int) Math.min(from.view.capacity(), source.offset() + source.length()));
         to.view.duplicate().position((int) destination.offset()).put(src);
+        vertexShadow.remove(to.buffer);
+        vertexShadowViews.remove(to.buffer);
     }
 
     @Override
