@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.19 (Phase 2.2 - lightmap retablie sur les entites)
+
+- **Entites trop lumineuses la nuit** : le contournement de 0.19.11 remplacait `texelFetch(Sampler2, UV2 / 16, 0)` par `vec4(1.0)` dans les vertex shaders (pleine lumiere constante) parce que `UV2` arrivait a (0,0) a l'epoque. `UV2` etant corrige depuis 0.19.14 (`R16G16_SINT`) et la lightmap bien liee a `Sampler2` (`Light Texture`, RGBA8 16x16), le contournement est **desactive par defaut** : les entites et les items utilisent la vraie lightmap. `XALVULKAN_BLAZE_NOLIGHTMAP` restaure l'ancien forcage a `vec4(1.0)`.
+- **Inventaire** : la trace d'un inventaire ouvert montre qu'aucun `item_entity_translucent_cull` n'est lie et que `gui_textured` ne fait que 2 quads (cases via `gui`, textes via `gui_text`) : le jeu n'emet aucun draw d'icone dans cette session ; a reverifier avec le fix lightmap et un inventaire contenant des items.
+
 ## 0.19.18 (Phase 2.2 - ombre des buffers reecrits dans la frame : mobs, inventaire, items au sol)
 
 - **Cause racine des mobs invisibles ~90 % du temps, de l'inventaire casse et des items au sol deformes** : le jeu dessine les entites et les icones d'items via `VertexFormat.uploadImmediateVertexBuffer`, qui reutilise **un seul buffer par VertexFormat** et le reecrit avec `CommandEncoder.writeToBuffer(slice, data)` **pour chaque entite/item de la frame**. Depuis le lotissement (0.19.14), toute la frame est enregistree avant d'etre soumise : tous les draws lisaient donc les vertices du **dernier** upload (seule la derniere entite / le dernier item etait correct, les autres etaient degeneres ou hors champ). Avant le lotissement, chaque passe etait executee (waitIdle) avant la reecriture suivante, d'ou le masquage du probleme.

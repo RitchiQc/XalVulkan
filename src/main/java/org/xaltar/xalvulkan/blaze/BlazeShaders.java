@@ -178,7 +178,7 @@ final class BlazeShaders {
         if (!vertex && System.getenv("XALVULKAN_BLAZE_NODISCARD") != null) {
             out = out.replace("if (color.a == 0.0)", "if (false)");
         }
-        if (vertex && System.getenv("XALVULKAN_BLAZE_KEEPLIGHTMAP") == null) {
+        if (vertex && System.getenv("XALVULKAN_BLAZE_NOLIGHTMAP") != null) {
             out = TEXEL_LIGHTMAP.matcher(out).replaceAll("vec4(1.0)");
         }
         if (vertex && BlazeFeatures.zRemap && System.getenv("XALVULKAN_BLAZE_ZREMAP") != null) {
