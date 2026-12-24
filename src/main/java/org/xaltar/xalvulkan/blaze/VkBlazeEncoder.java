@@ -1460,6 +1460,18 @@ final class VkBlazeEncoder implements CommandEncoder {
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
             } catch (Exception ignored) {
             }
+            if (tag.contains("UI items atlas")) {
+                try {
+                    byte[] raw = new byte[width * height * 4];
+                    java.nio.ByteBuffer src = data.duplicate();
+                    src.position(0);
+                    int copy = Math.min(raw.length, src.remaining());
+                    src.get(raw, 0, copy);
+                    java.nio.file.Files.write(java.nio.file.Path.of(
+                            System.getProperty("java.io.tmpdir"), "xal-atlas.raw"), raw);
+                } catch (Exception ignored) {
+                }
+            }
             staging.close();
         } catch (Throwable error) {
             Blaze.trace("dump echec " + error);

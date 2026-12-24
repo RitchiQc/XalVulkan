@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.36 (Phase 2.2 - diagnostic inventaire : contenu brut de l'atlas en fichier)
+
+- **Resultat du dump 0.19.35** : les etats du pipeline des icones sont corrects (`gui_textured_premultiplied_alpha` : `depthTest=NO_DEPTH_TEST`, `blend=(ONE, ONE_MINUS_SRC_ALPHA)`, `cull=true` equivalent GL, `writeDepth` non applique car depthTest off), `ColorModulator=(1,1,1,1)`, et les **36 UV** des quads « cr » lisent exactement les cellules remplies de l'atlas (3 en rangee 15 : 13..15, 16 en rangee 14, 16 en rangee 13, 1 en rangee 12 = 36 ; `CELLS` 0.19.33 : rangees 12..15 remplies, 58 cellules).
+- **Diagnostic** : `debugDumpTexture` ecrit aussi le contenu brut de la texture (RGBA 512x512) dans `%TEMP%\xal-atlas.raw` quand le label contient `UI items atlas` — permet de verifier cellule par cellule ce que contient reellement l'atlas.
+
 ## 0.19.35 (Phase 2.2 - diagnostic inventaire : etats de pipeline + ColorModulator + UV des 36 quads)
 
 - **Confirme par l'utilisateur** : le contour de bloc est fonctionnel et parfait (0.19.34, stride 24 via `VertexFormatAlignMixin`). Le pipeline `lines` a desormais un stride de 24 (48 vertices x 24 = 1152 octets).
