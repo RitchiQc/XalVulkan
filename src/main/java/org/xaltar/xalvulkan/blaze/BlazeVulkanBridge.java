@@ -1,0 +1,151 @@
+package org.xaltar.xalvulkan.blaze;
+
+import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import org.lwjgl.vulkan.VkCommandBuffer;
+import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkInstance;
+import org.lwjgl.vulkan.VkPhysicalDevice;
+import org.lwjgl.vulkan.VkQueue;
+import org.xaltar.xalvulkan.vk.VulkanContext;
+
+/**
+ * Pont public (0.19.58) entre le backend Blaze3D Vulkan de XalVulkan et un renderer tiers
+ * (ex. un fork de Voxy) : device, command buffer de la frame, cible couleur/profondeur
+ * courante et fenetre de rendu externe (dynamic rendering) entre deux render passes.
+ * Aucun second device, aucune interop GL.
+ */
+public final class BlazeVulkanBridge {
+    private BlazeVulkanBridge() {
+    }
+
+    /** Cible de la frame au moment du rendu externe : images/views bruts et formats Vulkan. */
+    public record Target(long colorImage, long colorView, int colorFormat,
+            long depthImage, long depthView, int depthFormat, int width, int height) {
+        public boolean hasDepth() {
+            return depthImage != 0L;
+        }
+    }
+
+    /** Vrai quand le backend Vulkan Blaze3D de XalVulkan est actif. */
+    public static boolean available() {
+        return Blaze.active() && Blaze.context() != null;
+    }
+
+    /** Vrai si VK_KHR_dynamic_rendering a ete activee (requis pour vkCmdBeginRendering). */
+    public static boolean dynamicRendering() {
+        VulkanContext context = Blaze.context();
+        return context != null && context.dynamicRendering();
+    }
+
+    public static VkInstance instance() {
+        return context().instance();
+    }
+
+    public static VkPhysicalDevice physicalDevice() {
+        return context().physical();
+    }
+
+    public static VkDevice device() {
+        return context().device();
+    }
+
+    public static VkQueue graphicsQueue() {
+        return context().graphicsQueue();
+    }
+
+    public static int graphicsQueueFamily() {
+        return context().graphicsFamily();
+    }
+
+    private static VulkanContext context() {
+        VulkanContext context = Blaze.context();
+        if (context == null) {
+            throw new IllegalStateException("XalVulkan Blaze3D inactif");
+        }
+        return context;
+    }
+
+    /** Command buffer de la frame en cours, ou null hors frame. */
+    public static VkCommandBuffer frameCommandBuffer() {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        return encoder != null && encoder.frameIsOpen() ? encoder.commandBuffer() : null;
+    }
+
+    /** Cible couleur/profondeur de la derniere render pass Blaze3D, ou null si aucune. */
+    public static Target target() {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        return encoder == null ? null : encoder.currentTarget();
+    }
+
+    /**
+     * Ouvre une fenetre de rendu externe : verrouille la frame, demarre le command buffer si
+     * besoin, transitionne la cible en layouts attachment (COLOR_ATTACHMENT_OPTIMAL /
+     * DEPTH_STENCIL_ATTACHMENT_OPTIMAL). Le renderer externe enregistre ensuite
+     * vkCmdBeginRendering ... vkCmdEndRendering sur {@link External#commandBuffer()}.
+     */
+    public static External beginExternal(String label) {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        if (encoder == null) {
+            throw new IllegalStateException("XalVulkan Blaze3D inactif");
+        }
+        return encoder.beginExternal(label);
+    }
+
+    /** VkImage de la texture Blaze3D (0 si pas une texture de ce backend). */
+    public static long vkImage(GpuTexture texture) {
+        return texture instanceof BlazeTextures.BlazeTexture blaze ? blaze.image : 0L;
+    }
+
+    /** VkImageView de la vue Blaze3D (mip de base, 1 niveau), 0 sinon. */
+    public static long vkImageView(GpuTextureView view) {
+        if (!(view instanceof BlazeTextures.BlazeTextureView blaze)) {
+            return 0L;
+        }
+        VkBlazeEncoder encoder = Blaze.encoder();
+        return encoder == null ? 0L : encoder.attachmentView(blaze);
+    }
+
+    /** Format Vulkan de la texture Blaze3D (0 sinon). */
+    public static int vkFormat(GpuTexture texture) {
+        return texture instanceof BlazeTextures.BlazeTexture blaze ? blaze.vkFormat : 0;
+    }
+
+    /** Fenetre de rendu externe ; a fermer (try-with-resources) avant le present. */
+    public static final class External implements AutoCloseable {
+        private final VkBlazeEncoder encoder;
+        private final BlazeTextures.BlazeTexture color;
+        private final BlazeTextures.BlazeTexture depth;
+        private boolean closed;
+
+        External(VkBlazeEncoder encoder, BlazeTextures.BlazeTexture color,
+                BlazeTextures.BlazeTexture depth) {
+            this.encoder = encoder;
+            this.color = color;
+            this.depth = depth;
+        }
+
+        public VkCommandBuffer commandBuffer() {
+            return encoder.commandBuffer();
+        }
+
+        public Target target() {
+            return encoder.currentTarget();
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            try {
+                encoder.endExternal(color, depth);
+            } catch (Throwable error) {
+                Blaze.fail(new IllegalStateException("Blaze3D Vulkan external end : " + error, error));
+            } finally {
+                encoder.unlockFrame();
+            }
+        }
+    }
+}

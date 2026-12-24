@@ -234,6 +234,10 @@ final class VkBlazeEncoder implements CommandEncoder {
     private GpuSampler dummySampler;
     private GpuBuffer dummyUniform;
     private BlazePresenter presenter;
+    private BlazeTextures.BlazeTexture targetColor;
+    private BlazeTextures.BlazeTextureView targetColorView;
+    private BlazeTextures.BlazeTexture targetDepth;
+    private BlazeTextures.BlazeTextureView targetDepthView;
 
     private record FbKey(long renderPass, long colorView, long depthView, int width, int height) {
     }
@@ -1027,6 +1031,59 @@ final class VkBlazeEncoder implements CommandEncoder {
         return commandHandle;
     }
 
+    boolean frameIsOpen() {
+        return frameOpen;
+    }
+
+    /** Cible couleur/profondeur de la derniere render pass Blaze3D (pont BlazeVulkanBridge). */
+    BlazeVulkanBridge.Target currentTarget() {
+        BlazeTextures.BlazeTexture ct = targetColor;
+        if (ct == null) {
+            return null;
+        }
+        BlazeTextures.BlazeTextureView cv = targetColorView;
+        BlazeTextures.BlazeTexture dt = targetDepth;
+        BlazeTextures.BlazeTextureView dv = targetDepthView;
+        return new BlazeVulkanBridge.Target(ct.image, attachmentView(cv), ct.vkFormat,
+                dt == null ? 0L : dt.image, dt == null ? 0L : attachmentView(dv),
+                dt == null ? 0 : dt.vkFormat, cv.getWidth(0), cv.getHeight(0));
+    }
+
+    /** Rendu externe (dynamic rendering) entre deux render passes : verrouille la frame et transitionne la cible. */
+    BlazeVulkanBridge.External beginExternal(String label) {
+        if (currentRenderPass != 0) {
+            throw new IllegalStateException("render pass Blaze3D ouverte : rendu externe impossible");
+        }
+        if (targetColor == null) {
+            throw new IllegalStateException("aucune cible Blaze3D connue");
+        }
+        lockFrame();
+        try {
+            frame();
+            transition(targetColor.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            if (targetDepth != null) {
+                transition(targetDepth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            }
+            ring("external begin " + (label == null ? "" : label) + " cible " + targetColor.image);
+            return new BlazeVulkanBridge.External(this, targetColor, targetDepth);
+        } catch (Throwable error) {
+            unlockFrame();
+            throw error;
+        }
+    }
+
+    /** Fin du rendu externe : la cible reste en layout d attachment (dynamic rendering sans finalLayout). */
+    void endExternal(BlazeTextures.BlazeTexture color, BlazeTextures.BlazeTexture depth) {
+        layouts.put(color.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        layoutAspects.put(color.image, VK_IMAGE_ASPECT_COLOR_BIT);
+        ring("external end " + color.image);
+        if (depth != null) {
+            layouts.put(depth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            layoutAspects.put(depth.image, VK_IMAGE_ASPECT_DEPTH_BIT);
+        }
+    }
+
     void stage(AutoCloseable resource) {
         graveyard.add(resource);
     }
@@ -1098,12 +1155,17 @@ final class VkBlazeEncoder implements CommandEncoder {
         BlazeTextures.BlazeTextureView cv = (BlazeTextures.BlazeTextureView) colorView;
         BlazeTextures.BlazeTexture ct = cv.texture;
         BlazeTextures.BlazeTexture dt = null;
+        BlazeTextures.BlazeTextureView dv = null;
         long depthAttachment = 0L;
         if (depthView != null) {
-            BlazeTextures.BlazeTextureView dv = (BlazeTextures.BlazeTextureView) depthView;
+            dv = (BlazeTextures.BlazeTextureView) depthView;
             dt = dv.texture;
             depthAttachment = attachmentView(dv);
         }
+        targetColor = ct;
+        targetColorView = cv;
+        targetDepth = dt;
+        targetDepthView = dv;
         int width = cv.getWidth(0);
         int height = cv.getHeight(0);
         int depthFormat = dt == null ? 0 : dt.vkFormat;

@@ -197,6 +197,13 @@ public final class Blaze {
             }
             glDevice = current;
             BlazeShaders.source(source);
+            if (voxyLoaded()) {
+                if (AUTO) {
+                    LOG.info("Blaze3D Vulkan (auto) : Voxy charge (OpenGL-only en 1.21.x), OpenGL au demarrage");
+                    return false;
+                }
+                LOG.warn("Blaze3D Vulkan force avec Voxy : Voxy n'a pas de renderer Vulkan en 1.21.x, crash attendu");
+            }
             if (AUTO && org.xaltar.xalvulkan.IrisState.installed()
                     && org.xaltar.xalvulkan.IrisState.active()) {
                 LOG.info("Blaze3D Vulkan (auto) : shaderpack Iris actif, OpenGL au demarrage");
@@ -207,6 +214,15 @@ public final class Blaze {
         } catch (Throwable error) {
             failed = true;
             LOG.warn("Blaze3D Vulkan indisponible, repli OpenGL : " + error);
+            return false;
+        }
+    }
+
+    /** Voxy (id inchange pour les forks) est OpenGL-only sur 1.21.x : aucun renderer Vulkan. */
+    static boolean voxyLoaded() {
+        try {
+            return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("voxy");
+        } catch (Throwable unavailable) {
             return false;
         }
     }

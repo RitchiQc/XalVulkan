@@ -37,6 +37,8 @@ import static org.lwjgl.vulkan.VK11.VK_API_VERSION_1_1;
 public final class VulkanContext implements AutoCloseable {
     /** Extension de device nécessaire aux futures swapchains. */
     public static final String SWAPCHAIN_EXTENSION = "VK_KHR_swapchain";
+    /** Extension de device optionnelle : rendu dynamique (pont BlazeVulkanBridge / renderers tiers). */
+    public static final String DYNAMIC_RENDERING_EXTENSION = "VK_KHR_dynamic_rendering";
 
     private record DeviceSetup(
             VkPhysicalDevice physical,
@@ -45,7 +47,8 @@ public final class VulkanContext implements AutoCloseable {
             int family,
             AdapterChoice.Candidate adapter,
             long commandPool,
-            VkCommandBuffer commandBuffer) {
+            VkCommandBuffer commandBuffer,
+            boolean dynamicRendering) {
     }
 
     private final VkInstance instance;
@@ -56,6 +59,7 @@ public final class VulkanContext implements AutoCloseable {
     private final AdapterChoice.Candidate adapter;
     private final long commandPool;
     private final VkCommandBuffer commandBuffer;
+    private final boolean dynamicRendering;
     private final List<String> instanceExtensions;
     private boolean closed;
 
@@ -68,6 +72,7 @@ public final class VulkanContext implements AutoCloseable {
         this.adapter = setup.adapter();
         this.commandPool = setup.commandPool();
         this.commandBuffer = setup.commandBuffer();
+        this.dynamicRendering = setup.dynamicRendering();
         this.instanceExtensions = List.copyOf(instanceExtensions);
     }
 
@@ -98,6 +103,11 @@ public final class VulkanContext implements AutoCloseable {
     /** Pool de commandes du contexte : les compositeurs y allouent leurs command buffers. */
     public long commandPool() {
         return commandPool;
+    }
+
+    /** Vrai si VK_KHR_dynamic_rendering a ete activee sur le device (pont BlazeVulkanBridge). */
+    public boolean dynamicRendering() {
+        return dynamicRendering;
     }
 
     public AdapterChoice.Candidate adapter() {
@@ -271,8 +281,16 @@ public final class VulkanContext implements AutoCloseable {
                 .sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO)
                 .queueFamilyIndex(family)
                 .pQueuePriorities(stack.floats(1.0f));
-        PointerBuffer extensionNames = stack.mallocPointer(1);
-        extensionNames.put(stack.UTF8(SWAPCHAIN_EXTENSION));
+        List<String> enabledExtensions = new ArrayList<>();
+        enabledExtensions.add(SWAPCHAIN_EXTENSION);
+        boolean dynamicRendering = VulkanQueries.deviceExtensions(stack, physical).contains(DYNAMIC_RENDERING_EXTENSION);
+        if (dynamicRendering) {
+            enabledExtensions.add(DYNAMIC_RENDERING_EXTENSION);
+        }
+        PointerBuffer extensionNames = stack.mallocPointer(enabledExtensions.size());
+        for (String extension : enabledExtensions) {
+            extensionNames.put(stack.UTF8(extension));
+        }
         extensionNames.flip();
         VkDeviceCreateInfo deviceInfo = VkDeviceCreateInfo.calloc(stack)
                 .sType(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
@@ -310,7 +328,8 @@ public final class VulkanContext implements AutoCloseable {
         }
         VkCommandBuffer commandBuffer = new VkCommandBuffer(bufferHandle.get(0), device);
 
-        return new DeviceSetup(physical, device, queue, family, selection.chosen(), commandPool, commandBuffer);
+        return new DeviceSetup(physical, device, queue, family, selection.chosen(), commandPool, commandBuffer,
+                dynamicRendering);
     }
 
     private static void check(int result, String operation) {

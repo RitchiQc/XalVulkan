@@ -1,4 +1,17 @@
 # Changelog
+
+## 0.19.58 (pont BlazeVulkanBridge + dynamic rendering : le backend Vulkan s'ouvre aux renderers tiers, socle d'un Voxy-Vulkan)
+
+- **`BlazeVulkanBridge`** (package `org.xaltar.xalvulkan.blaze`, API publique) : device Vulkan de XalVulkan (instance, physical device, device, file graphique, famille de file), `frameCommandBuffer()` (command buffer de la frame en cours), **cible courante** (`target()` : `VkImage`, `VkImageView` d'attachement, formats Vulkan, dimensions), conversions `vkImage(GpuTexture)` / `vkImageView(GpuTextureView)` / `vkFormat(GpuTexture)` pour les textures Blaze3D, et `dynamicRendering()`.
+- **Fenetre de rendu externe** : `beginExternal(label)` verrouille la frame, demarre le command buffer si besoin et transitionne la cible en `COLOR_ATTACHMENT_OPTIMAL` / `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` ; un renderer tiers (fork de Voxy) enregistre alors son propre `vkCmdBeginRendering ... vkCmdEndRendering` (dynamic rendering) **dans la frame XalVulkan**, sans second device ni interop GL ; `close()` (try-with-resources) remet les layouts suivis et deverrouille.
+- **`VK_KHR_dynamic_rendering`** activee en option a la creation du device (`VulkanContext.dynamicRendering()`), en plus de `VK_KHR_swapchain`.
+- Aucun changement de rendu ni de comportement par defaut.
+
+## 0.19.57 (compat Voxy : garde-fou en mode auto)
+
+- **Constat** : Voxy (id `voxy`, inchange dans les forks type Voxyrium) n'a **aucun renderer Vulkan en 1.21.x** : seul le renderer OpenGL existe (`MDICSectionRenderer`, appels GL directs) et `SoftwareModelTextureBakery.setupTexture` caste la texture d'atlas en `GlTexture` (`ClassCastException` au chargement du monde). Leur renderer Vulkan n'existe que pour 26.2+ (PR MCRcortex/voxy#614, non fusionne) et **adopte** le device Vulkan natif de Minecraft 26.2 via `IVkHost`.
+- **`Blaze.beginInstall`** : en mode `auto`, si le mod `voxy` est charge -> rester en OpenGL au demarrage (log explicite) au lieu d'installer le device Vulkan (qui crashait a l'entree dans le monde). En mode force `vulkan`, installation inchangee + avertissement (Voxy crashera).
+- Pour utiliser le mode Vulkan avec Voxy installe : desactiver Voxy (`mods-disabled`).
 ## 0.19.56 (FIX compat Iris : AssertionError "Why." de GpuTexture.iris$getGlId lors du chargement des textures)
 
 - **Cause reelle du crash du pack (XalVulkan + XalOptimizer + Iris + ...)** revelee par les mixins 0.19.55 : `java.lang.AssertionError: Why.` dans `com.mojang.blaze3d.textures.GpuTexture.iris$getGlId` appele par le mixin Iris `MixinAbstractTexture.afterGenerateId` (`TextureTracker.trackTexture`). Le mixin Iris `MixinGpuTexture2` sur la classe de base `GpuTexture` jette cette erreur pour toute texture qui n'est pas une `GlTexture` ; seule `GlTexture` (mixin `MixinGpuTexture`) fournit une vraie implementation.
