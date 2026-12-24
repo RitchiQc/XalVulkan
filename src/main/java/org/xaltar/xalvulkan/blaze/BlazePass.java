@@ -196,6 +196,8 @@ final class BlazePass implements RenderPass {
             fogDump = readFloats(buffer, slice.offset(), slice.length(), 12);
         } else if (name.equals("Lighting")) {
             lightDump = readFloats(buffer, slice.offset(), slice.length(), 8);
+        } else if (name.equals("Globals")) {
+            globalsDump = readFloats(buffer, slice.offset(), slice.length(), 12);
         }
         dumpUbo(name, buffer, slice.offset(), slice.length());
         dirty = true;
@@ -205,6 +207,7 @@ final class BlazePass implements RenderPass {
     private float[] dynDump;
     private float[] fogDump;
     private float[] lightDump;
+    private float[] globalsDump;
     private static final String PIPE_DUMP = System.getenv("XALVULKAN_BLAZE_DUMPPIPE");
     private int pipeDumpCount;
 
@@ -520,6 +523,8 @@ final class BlazePass implements RenderPass {
                     + " elements=" + pipeline.source().getVertexFormat().getElementAttributeNames());
             sb.append(System.lineSeparator()).append("   LIGHT " + fmt(lightDump, 8)
                     + " PROJ " + fmt(projDump, 16) + " MV " + fmt(dynDump, 16) + " FOG " + fmt(fogDump, 10));
+            sb.append(System.lineSeparator()).append("   GLOBALS " + fmt(globalsDump, 12)
+                    + " attribs " + pipeline.source().getVertexFormat().getElements());
             if (lastIndex != null) {
                 java.nio.ByteBuffer id = lastIndex.view.duplicate();
                 id.order(java.nio.ByteOrder.nativeOrder());
@@ -535,9 +540,14 @@ final class BlazePass implements RenderPass {
                                 + " hors buffer (" + v + "/" + vd.capacity() + ")");
                         continue;
                     }
+                    StringBuilder raw = new StringBuilder();
+                    for (int o = 12; o < Math.min(stride, 24); o++) {
+                        raw.append(String.format("%02x ", vd.get(v + o) & 0xFF));
+                    }
                     sb.append(System.lineSeparator()).append(String.format(
-                            "   v[%d] idx %d pos(%.3f, %.3f, %.3f) buf %d",
-                            k, idx, vd.getFloat(v), vd.getFloat(v + 4), vd.getFloat(v + 8), vd.capacity()));
+                            "   v[%d] idx %d pos(%.3f, %.3f, %.3f) buf %d raw=",
+                            k, idx, vd.getFloat(v), vd.getFloat(v + 4), vd.getFloat(v + 8), vd.capacity()))
+                            .append(raw);
                 }
             }
             java.nio.file.Files.writeString(java.nio.file.Path.of(

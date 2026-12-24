@@ -172,6 +172,11 @@ final class BlazeShaders {
             out = rewriteBlocks(out, bindings);
             out = rewriteSimple(out, bindings);
         }
+        boolean lineWidthAttr = out.contains("in float LineWidth;");
+        if (lineWidthAttr) {
+            out = out.replace("in float LineWidth;", "");
+            out = out.replaceAll("\\bLineWidth\\b", "2.0");
+        }
         out = assignStageLocations(out, vertex ? nextIn : 0, vertex ? null : locations);
         out = out.replaceAll("(?m)^([ \\t]*)const\\s+(\\w+)\\s*\\[\\s*\\]\\s+(\\w+)\\s*=",
                 "$1$2[] $3 =");

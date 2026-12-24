@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.22 (Phase 2.2 - largeur de ligne du contour de bloc)
+
+- **Contour de bloc** : les donnees du draw `lines` ont ete verifiees saines par dump (`elements=[Position, Color, Normal, LineWidth]`, `stride=23`, `Normal=(0,0,127)`, `LineWidth=2.5`, `Globals.ScreenSize=(854,480)`, positions cube 1 bloc en repere camera, `ModelViewMat` = rotation camera, 72 indices = 12 quads). Seul point restant suspect : l'attribut `LineWidth` est un `float` a l'**offset 19 d'un stride de 23** (non aligne sur 4) ; un attribut flottant non aligne peut etre mal lu par le driver, et `rendertype_lines.vsh` s'en sert dans `lineOffset = vec2(-dir.y, dir.x) * LineWidth / ScreenSize` (une valeur aberrante etire le quad a l'infini). Le patch GLSL supprime desormais l'attribut `in float LineWidth;` et remplace le token `LineWidth` par la constante `2.0` (largeur du jeu = 2,5 px).
+- **Dump enrichi** (`XALVULKAN_BLAZE_DUMPPIPE`) : ajoute `Globals` (dont `ScreenSize`), les elements du `VertexFormat` et les octets bruts des attributs (couleur, normale, largeur) de chaque sommet.
+
 ## 0.19.21 (Phase 2.2 - attributs 3 composantes (Normal) : contour de bloc et luminosite des items)
 
 - **Contour de bloc « ligne a l'infini »** : le shader `rendertype_lines.vsh` dessine les lignes comme des quads imposteurs : `linePosEnd = ... * vec4(Position + Normal, 1.0)` puis `normalize((ndc2.xy - ndc1.xy) * ScreenSize)`. `BlazeState.elementFormat` mappait **`BYTE` count 3 en `VK_FORMAT_R8_SNORM` (1 composante)** : `in vec3 Normal` recevait `(nx, 0, 0)`. Pour l'outline (`Normal = (0, 0, 127)`) le vecteur devenait nul -> `normalize(0)` = NaN -> `gl_Position` NaN -> **segment a l'infini**. Le mapping gere maintenant toutes les tailles 1/2/3/4 : `BYTE` 3 -> `VK_FORMAT_R8G8B8_SNORM` (idem UBYTE, USHORT, SHORT, UINT, INT).
