@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.27 (Phase 2.2 - attribut LineWidth retire des pipelines)
+
+- **Contour de bloc (ligne a l'infini persistante)** : seul element restant non conforme du pipeline `lines` : l'attribut `LineWidth` est un `R32_SFLOAT` a l'**offset 19 d'un stride de 23** (non aligne sur 4). Vulkan impose que l'offset d'un attribut soit un multiple de la taille de ses composantes (`VUID-VkVertexInputAttributeDescription-offset`) ; plus aucun shader ne lit `LineWidth` (le pipeline `lines` utilise notre shader minimal depuis 0.19.25), donc `BlazeState.vertexInputs` **exclut l'element `VertexFormatElement.LINE_WIDTH`** des attributs du pipeline (Position/Color/Normal restent aux locations 0/1/2, offsets 0/12/16).
+- **Inventaire creatif (« cr »)** : pas de `FAIL` dans le journal apres la recherche (aucune exception backend) ; a poursuivre avec un run trace.
+
 ## 0.19.26 (Phase 2.2 - usage vulkan de l'arene des shadows : vertex + index)
 
 - **Cotour de bloc « ligne a l'infini » (cause reelle)** : le shader minimal (0.19.25) ne change rien, et le buffer est sain au dump -> le probleme est dans ce que le **GPU** lit. L'arene des copies par frame (`uniformSnapshot`, qui sert aussi aux shadows de vertex/index) etait creee avec `BUFFER_UNIFORM | BUFFER_MAP_WRITE` seulement : son `VkBuffer` n'avait **ni `VK_BUFFER_USAGE_VERTEX_BUFFER_BIT` ni `VK_BUFFER_USAGE_INDEX_BUFFER_BIT`** alors qu'on la lie via `vkCmdBindVertexBuffers(..., arena, offset)` / `vkCmdBindIndexBuffer(...)` : **usage non declare = comportement indefini** (le driver tolere par intermittence -> lignes/stares erratiques selon la position). L'arene est desormais creee avec `BUFFER_UNIFORM | BUFFER_MAP_WRITE | BUFFER_VERTEX | BUFFER_INDEX` (+ `TRANSFER_DST`).

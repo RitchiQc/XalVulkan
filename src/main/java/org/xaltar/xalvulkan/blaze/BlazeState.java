@@ -139,6 +139,9 @@ public final class BlazeState {
         List<VertexFormatElement> elements = format.getElements();
         for (int index = 0; index < elements.size(); index++) {
             VertexFormatElement element = elements.get(index);
+            if (element == VertexFormatElement.LINE_WIDTH) {
+                continue;
+            }
             inputs.add(new VertexInput(index, elementFormat(element), format.getOffset(element)));
         }
         return inputs;
