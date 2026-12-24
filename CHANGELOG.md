@@ -1,4 +1,10 @@
 # Changelog
+## 0.19.35 (Phase 2.2 - diagnostic inventaire : etats de pipeline + ColorModulator + UV des 36 quads)
+
+- **Confirme par l'utilisateur** : le contour de bloc est fonctionnel et parfait (0.19.34, stride 24 via `VertexFormatAlignMixin`). Le pipeline `lines` a desormais un stride de 24 (48 vertices x 24 = 1152 octets).
+- **Resultat du dump 0.19.34** : tout est coherent cote donnees pour la recherche « cr » — 36 icones en grille 9x4 (`n=216`, `bv=132`), UV de chaque quad dans une cellule remplie de l'atlas (1er quad : u 0.8125→0.875 = cellule 13, v 0.9375→1.0 = rangee 15, pixels x 416..448 y 480..512 ; `CELLS` 0.19.33 : 58 cellules remplies, rangees 12..15). Le draw `n=72` (12 quads) est en fait celui des icones d'onglets (y=33 et y=191).
+- **Diagnostic ajoute au `PIPEDUMP`** : ligne `STATES` (depthTest, writeDepth, wantsDepth, blend, cull du RenderPipeline) + `MOD` (ColorModulator, dynDump[16..20]) ; `QUADS` etendu aux draws <= 600 indices (les 36 quads des items au lieu de 12).
+
 ## 0.19.34 (Phase 2.2 - FIX contour de bloc : alignement du stride 23 -> 24)
 
 - **Cause du contour « a l'infini »** : en Vulkan, le `stride` d'un vertex binding doit etre un **multiple de 4** (`VUID-VkVertexInputBindingDescription-stride`). Le format `POSITION_COLOR_NORMAL_LINE_WIDTH` du jeu a `LineWidth` (R32_SFLOAT) a l'**offset 19** → stride **23** → lecture des vertices de travers (positions aberrantes) → lignes infinies. Le dump du shader `lines` patché (0.19.33) confirme que le shader est sain (`lineOffset = vec2(0.0)`, z-remap ok, attributs 0/1/2 = Position/Color/Normal).

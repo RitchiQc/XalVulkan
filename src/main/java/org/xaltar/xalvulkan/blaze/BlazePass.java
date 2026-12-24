@@ -563,7 +563,14 @@ final class BlazePass implements RenderPass {
                     + " stride=" + pipeline.source().getVertexFormat().getVertexSize()
                     + " elements=" + pipeline.source().getVertexFormat().getElementAttributeNames());
             sb.append(System.lineSeparator()).append("   LIGHT " + fmt(lightDump, 8)
-                    + " PROJ " + fmt(projDump, 16) + " MV " + fmt(dynDump, 16) + " FOG " + fmt(fogDump, 10));
+                    + " PROJ " + fmt(projDump, 16) + " MV " + fmt(dynDump, 16)
+                    + " MOD " + fmt(dynDump != null && dynDump.length >= 20
+                            ? java.util.Arrays.copyOfRange(dynDump, 16, 20) : null, 4)
+                    + " FOG " + fmt(fogDump, 10));
+            var src = pipeline.source();
+            sb.append(System.lineSeparator()).append("   STATES depthTest=" + src.getDepthTestFunction()
+                    + " writeDepth=" + src.isWriteDepth() + " wantsDepth=" + src.wantsDepthTexture()
+                    + " blend=" + src.getBlendFunction().orElse(null) + " cull=" + src.isCull());
             sb.append(System.lineSeparator()).append("   GLOBALS " + fmt(globalsDump, 12)
                     + " attribs " + pipeline.source().getVertexFormat().getElements());
             if (lastIndex != null) {
@@ -637,7 +644,7 @@ final class BlazePass implements RenderPass {
                 }
                 sb.append(System.lineSeparator()).append("   INDICES " + list);
             }
-            if (lastIndex != null && lastVertex != null && indexCount <= 96 && indexCount % 6 == 0
+            if (lastIndex != null && lastVertex != null && indexCount <= 600 && indexCount % 6 == 0
                     && pipeline.source().getVertexFormat().getVertexSize() == 24) {
                 java.nio.ByteBuffer qv = lastVertex.view.duplicate();
                 qv.order(java.nio.ByteOrder.nativeOrder());
