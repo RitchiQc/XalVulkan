@@ -1,4 +1,11 @@
 # Changelog
+## 0.19.33 (Phase 2.2 - diagnostic : readback de l'atlas par la vue liee + dump shaders)
+
+- **Resultat du run 0.19.32** (recherche « cr » faite, fermeture propre, 0 `FAIL`) :
+  - contour : `topo 1` = `VK_PRIMITIVE_TOPOLOGY_LINE_LIST`, indices `0,1,2,3,2,1, 4,5,6,7,6,5, ...` (4 vertices + 6 indices = 3 lignes par arete), positions = cube de ~0.75, Normal = (0,0,1), LineWidth = 2.5 dans le buffer. Les lignes partent **du bloc vise** (crosshair) → c'est bien le pipeline `lines`.
+  - `DUMPTEX`/`CELLS` absents : `BlazeTextures` n'insere pas dans `BY_LABEL` les textures dont le label contient « atlas » (`if (!label.contains("atlas"))`) → `BY_LABEL.get("UI items atlas")` etait `null` → `debugDumpTexture` sortait silencieusement.
+- **Correctif** : la texture de l'atlas est memorisee depuis la vue liee a `Sampler0` (`BlazePass.atlasTexture`, label contenant `UI items atlas`) et utilisee par le readback du presentateur.
+
 ## 0.19.32 (Phase 2.2 - diagnostic inventaire creatif : readback du contenu de l'atlas + indices)
 
 - **Resultat du dump 0.19.31** : les UV des sprites GUI qui lisent l'atlas sont **coherentes** — quad `gui_textured_premultiplied_alpha` (stride 24, format `[Position, UV0, Color]`) : `v[0] pos(148,33,0) uv(0,1)`, `v[1] pos(148,49,0) uv(0,0.9375)`, `v[2] pos(164,49,0) uv(0.0625,0.9375)` → u=0.0625=32/512, v=0.9375=480/512 → la zone [0..32]x[480..512] exactement la ou la 1re icone est rendue (`scissor 0,480 32x32`). Ordre U/V bon, pas d'inversion.
