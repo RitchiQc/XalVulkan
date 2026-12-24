@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "org.xaltar.xalvulkan.sodium.mixin",
+  "compatibilityLevel": "${mixin_compat}",
+  "plugin": "org.xaltar.xalvulkan.sodium.mixin.SodiumMixinPlugin",
+  "client": [
+    "GlBufferMixin",
+    "GLRenderDeviceMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

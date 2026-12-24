@@ -35,6 +35,9 @@ repositories {
     mavenLocal()
     maven("https://jitpack.io")
     mavenCentral()
+    maven("https://api.modrinth.com/maven") {
+        content { includeGroup("maven.modrinth") }
+    }
 }
 
 java {
@@ -45,7 +48,9 @@ java {
     if (mcVersion != "1.21.11") {
         sourceSets.named("main") {
             java.exclude("org/xaltar/xalvulkan/blaze/**")
+            java.exclude("org/xaltar/xalvulkan/sodium/**")
             resources.exclude("xalvulkan.blaze.mixins.json")
+            resources.exclude("xalvulkan.sodium.mixins.json")
         }
         sourceSets.named("test") { java.exclude("org/xaltar/xalvulkan/blaze/**") }
     }
@@ -71,6 +76,9 @@ dependencies {
     add("runtimeOnly", "org.lwjgl:lwjgl-shaderc:$lwjglVersion:natives-windows")
     add("include", "org.lwjgl:lwjgl-shaderc:$lwjglVersion")
     add("include", "org.lwjgl:lwjgl-shaderc:$lwjglVersion:natives-windows")
+    if (mcVersion == "1.21.11") {
+        add("modCompileOnly", "maven.modrinth:sodium:mc1.21.11-0.8.12-fabric")
+    }
     add("testImplementation", "org.junit.jupiter:junit-jupiter:5.11.4")
     add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
 }
@@ -85,6 +93,9 @@ tasks.processResources {
         "mixin_compat" to if (legacy) "JAVA_21" else "JAVA_25",
         "blaze_mixins" to if (mcVersion == "1.21.11")
             ",\n    {\n      \"config\": \"xalvulkan.blaze.mixins.json\",\n      \"environment\": \"client\"\n    }"
+        else "",
+        "sodium_mixins" to if (mcVersion == "1.21.11")
+            ",\n    {\n      \"config\": \"xalvulkan.sodium.mixins.json\",\n      \"environment\": \"client\"\n    }"
         else "",
     )
     inputs.properties(props)

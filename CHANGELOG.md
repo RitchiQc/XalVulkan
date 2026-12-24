@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.60 (socle du module Sodium-Vulkan : buffers et CommandList de Sodium sur Vulkan, dormant)
+
+- **Objectif** : faire tourner le renderer de terrain OpenGL de Sodium 0.8.x sur le backend Vulkan de XalVulkan (approche mixins, comme Polydium). Ce socle ne change rien au jeu tant que le renderer de terrain n est pas branche : tout est derriere `-Dxalvulkan.blaze.sodium`.
+- **Build** : dependance `compileOnly` Sodium (`maven.modrinth:sodium:mc1.21.11-0.8.12-fabric`, depot Modrinth), sources `org.xaltar.xalvulkan.sodium.*` exclues des cibles non 1.21.11, config mixin `xalvulkan.sodium.mixins.json` + plugin `SodiumMixinPlugin` (mixins appliques seulement si le mod `sodium` est present).
+- **`BlazeVulkanBridge`** : `createBuffer(label, taille, usage)` (buffer Vulkan hote mappe) et `mappedView(GpuBuffer)` pour les modules externes.
+- **`SodiumVkCommandList`** : implemente le `CommandList` de Sodium sur nos buffers Vulkan (allocation, upload, copie, mapping, fence no-op) -> plus aucune allocation ni upload GL pour Sodium.
+- **Mixins** : `GlBufferMixin` (plus de `glGenBuffers` quand le module est actif, buffer Vulkan attache) et `GLRenderDeviceMixin` (`createCommandList` renvoie notre CommandList).
+- Prochaine etape : `SodiumVkRenderer` (pipeline + shader de chunk maison, draws indirects, uniforms par region) et `DefaultChunkRendererMixin`, puis reactivation de Sodium en mode `auto`.
+
 ## 0.19.59 (compat Sodium : garde-fou + logs pipelines)
 
 - **Cause du crash a l entree dans le monde (sans Voxy)** : Sodium 0.8.12 (seule version 1.21.11) est **OpenGL-only pour le terrain** : `ShaderChunkRenderer.begin` caste la texture couleur du `RenderTarget` en `GlTexture` (`class_10868`) pour fabriquer un FBO GL (`GlTexture.getFbo`), puis passe par l encodeur GL de MC (`GlCommandEncoderAccessor`, mixin Sodium) et ses propres programmes GL (`GlProgram`, `GlBuffer`, MDI GL46). En mode device Vulkan, `BlazeTexture` n est pas une `GlTexture` -> `ClassCastException`.

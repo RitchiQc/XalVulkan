@@ -22,7 +22,7 @@
     {
       "config": "xalvulkan.client.mixins.json",
       "environment": "client"
-    }${blaze_mixins}
+    }${blaze_mixins}${sodium_mixins}
   ],
   "depends": {
     "fabricloader": ">=0.20.0",

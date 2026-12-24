@@ -1,5 +1,6 @@
 package org.xaltar.xalvulkan.blaze;
 
+import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -8,6 +9,8 @@ import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkQueue;
 import org.xaltar.xalvulkan.vk.VulkanContext;
+
+import java.nio.ByteBuffer;
 
 /**
  * Pont public (0.19.58) entre le backend Blaze3D Vulkan de XalVulkan et un renderer tiers
@@ -111,6 +114,15 @@ public final class BlazeVulkanBridge {
         return texture instanceof BlazeTextures.BlazeTexture blaze ? blaze.vkFormat : 0;
     }
 
+    /** Buffer Vulkan hote mappe (usage Blaze3D) pour un module externe (Sodium). */
+    public static GpuBuffer createBuffer(String label, long size, int usage) {
+        return new BlazeResources.BlazeBuffer(context(), usage, size, null);
+    }
+
+    /** Vue mappee d un buffer Blaze3D (memoire hote coherente), ou null. */
+    public static ByteBuffer mappedView(GpuBuffer buffer) {
+        return buffer instanceof BlazeResources.BlazeBuffer blaze ? blaze.view : null;
+    }
     /** Fenetre de rendu externe ; a fermer (try-with-resources) avant le present. */
     public static final class External implements AutoCloseable {
         private final VkBlazeEncoder encoder;
