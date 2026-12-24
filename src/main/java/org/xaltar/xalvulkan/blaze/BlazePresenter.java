@@ -54,6 +54,7 @@ final class BlazePresenter implements AutoCloseable {
     private boolean atlasDumped;
     private int presented;
     private int atlasDumps;
+    private int presentCount;
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
         this.enc = enc;
@@ -157,12 +158,13 @@ final class BlazePresenter implements AutoCloseable {
                 }
             }
         }
-        if (BlazePass.wantAtlasDump) {
+        presentCount++;
+        if (BlazePass.wantAtlasDump
+                || (BlazePass.dumpPeriodic() && presentCount % 20 == 0 && atlasDumps < 400)) {
             BlazePass.wantAtlasDump = false;
-            if (atlasDumps++ < 8) {
-                enc.debugDumpTexture(BlazePass.atlasTexture, "UI items atlas");
-                enc.debugDumpTexture(view.texture, "Main frame");
-            }
+            int slot = atlasDumps++ % 8;
+            enc.debugDumpTexture(BlazePass.atlasTexture, "UI items atlas #" + slot);
+            enc.debugDumpTexture(view.texture, "Main frame #" + slot);
         }
         VkCommandBuffer cmd = enc.frame();
         enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

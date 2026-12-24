@@ -539,7 +539,7 @@ final class BlazePass implements RenderPass {
                 && targetLabel.contains("UI items atlas")) {
             String key = "atlas:" + locSeq;
             Integer seen = pipeDumpSeen.get(key);
-            if (seen == null || seen < 6) {
+            if (seen == null || seen < 60) {
                 pipeDumpSeen.put(key, (seen == null ? 0 : seen) + 1);
                 dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
             }
@@ -547,7 +547,7 @@ final class BlazePass implements RenderPass {
         if (PIPE_DUMP != null && lastVertex != null && locSeq.contains("gui_textured")
                 && String.valueOf(viewLabels.get("Sampler0")).contains("UI items atlas")) {
             Integer seen = pipeDumpSeen.get("guisprite");
-            if (seen == null || seen < 40) {
+            if (seen == null || seen < 200) {
                 pipeDumpSeen.put("guisprite", (seen == null ? 0 : seen) + 1);
                 dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
             }
@@ -562,6 +562,10 @@ final class BlazePass implements RenderPass {
     private static final java.util.Set<String> guiSpriteLabels = new java.util.HashSet<>();
     private static final boolean DUMP_ATLAS = System.getenv("XALVULKAN_BLAZE_DUMPATLAS") != null;
     static volatile boolean wantAtlasDump;
+
+    static boolean dumpPeriodic() {
+        return DUMP_ATLAS;
+    }
     static volatile BlazeTextures.BlazeTexture atlasTexture;
     private static String lastAtlasLabel;
 

@@ -1491,8 +1491,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                 src.get(raw, 0, copy);
                 java.nio.file.Files.write(java.nio.file.Path.of(
                         System.getProperty("java.io.tmpdir"),
-                        tag.contains("UI items atlas") ? "xal-atlas-" + width + ".raw"
-                                : "xal-frame-" + width + ".raw"), raw);
+                        (tag.contains("UI items atlas") ? "xal-atlas-" + width : "xal-frame-" + width)
+                                + (tag.contains("#") ? "_" + tag.substring(tag.indexOf('#') + 1) : "")
+                                + ".raw"), raw);
             } catch (Exception ignored) {
             }
             staging.close();

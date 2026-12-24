@@ -1,4 +1,14 @@
 # Changelog
+## 0.19.43 (Phase 2.2 - diagnostic inventaire : captures periodiques pendant le scroll)
+
+- **Resultat du dump 0.19.42** (scenario : onglet Search Items, scroll jusqu'a Bamboo Fence Gate) :
+  - l'atlas **n'a jamais grandi** (seul `xal-atlas-512.raw` ; label toujours `UI items atlas 512x512`) ;
+  - les UV du dernier draw `n=276` (46 quads = 1 onglet + 45 slots) pointent vers les rangees **10, 11, 12, 13, 14** de l'atlas (v = 0.6875 / 0.75 / 0.8125 / 0.875 / 0.9375) → le jeu continue d'allouer des slots dans le meme atlas apres le scroll ;
+  - les passes de bake dumpes (limite 6 par pipeline) ne couvrent que la rangee 15 (debut) → l'etat apres scroll n'a pas encore ete vu.
+- **Diagnostic** :
+  - captures **periodiques** : une paire `xal-atlas-<w>_<slot>.raw` / `xal-frame-<w>_<slot>.raw` toutes les 20 frames (ring de 8 slots) en plus des declenchements par changement d'atlas → on obtient l'image de la frame cassee ;
+  - `guisprite` jusqu'a 200 draws ; `atlas:` (passes de bake) jusqu'a 60 par pipeline.
+
 ## 0.19.42 (Phase 2.2 - diagnostic inventaire : capture au changement de taille d'atlas)
 
 - **Symptome rapporte par l'utilisateur** (onglet Search Items, sans recherche) : tout s'affiche jusqu'a la ligne commencant par « Bamboo Fence Gate », puis presque tout disparait et le panneau devient quasiment vide. Declencheur probable : le scroll ajoute ~9 nouveaux slots par ligne et depasse les 58 cellules deja bakees → le jeu **invalide/recree l'atlas** (agrandissement) → les icones disparaissent.
