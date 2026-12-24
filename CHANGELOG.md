@@ -1,4 +1,12 @@
 # Changelog
+## 0.19.42 (Phase 2.2 - diagnostic inventaire : capture au changement de taille d'atlas)
+
+- **Symptome rapporte par l'utilisateur** (onglet Search Items, sans recherche) : tout s'affiche jusqu'a la ligne commencant par « Bamboo Fence Gate », puis presque tout disparait et le panneau devient quasiment vide. Declencheur probable : le scroll ajoute ~9 nouveaux slots par ligne et depasse les 58 cellules deja bakees → le jeu **invalide/recree l'atlas** (agrandissement) → les icones disparaissent.
+- **Diagnostic** :
+  - `bindTexture` (Sampler0 = `UI items atlas`) : si le label + dimensions changent, `wantAtlasDump = true` → dump declenche a chaque changement de taille d'atlas (et pas seulement aux 2 premieres frames).
+  - `BlazePresenter` : jusqu'a 8 readbacks ; fichiers nommes avec la largeur : `xal-atlas-<w>.raw` / `xal-frame-<w>.raw`.
+  - `guisprite` : jusqu'a 40 draws `gui_textured*` dumpes (au lieu de 3) ; en-tete `PIPEDUMP` : ajoute `tex0=` (label de Sampler0).
+
 ## 0.19.41 (Phase 2.2 - diagnostic inventaire : indices lus depuis le shadow index)
 
 - **Retour utilisateur 0.19.40** : toujours 2 icones visibles apres « cr ». Le dump 0.19.39 montrait deja le bon shadow vertex (36 quads) → reste a verifier le **shadow de l'index buffer**, que `INDICES` n'a jamais lu (il lisait la source).

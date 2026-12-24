@@ -155,6 +155,14 @@ final class BlazePass implements RenderPass {
             viewLabels.put(name, lastTexture + " mips=" + view.texture.getMipLevels());
             if (view.texture.getLabel() != null && view.texture.getLabel().contains("UI items atlas")) {
                 atlasTexture = view.texture;
+                if (DUMP_ATLAS) {
+                    String lbl = view.texture.getLabel() + " " + view.texture.getWidth(0) + "x"
+                            + view.texture.getHeight(0);
+                    if (!lbl.equals(lastAtlasLabel)) {
+                        lastAtlasLabel = lbl;
+                        wantAtlasDump = true;
+                    }
+                }
             }
         }
         if (Blaze.traceEnabled() && view.texture.getLabel() != null
@@ -539,7 +547,7 @@ final class BlazePass implements RenderPass {
         if (PIPE_DUMP != null && lastVertex != null && locSeq.contains("gui_textured")
                 && String.valueOf(viewLabels.get("Sampler0")).contains("UI items atlas")) {
             Integer seen = pipeDumpSeen.get("guisprite");
-            if (seen == null || seen < 3) {
+            if (seen == null || seen < 40) {
                 pipeDumpSeen.put("guisprite", (seen == null ? 0 : seen) + 1);
                 dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
             }
@@ -555,6 +563,7 @@ final class BlazePass implements RenderPass {
     private static final boolean DUMP_ATLAS = System.getenv("XALVULKAN_BLAZE_DUMPATLAS") != null;
     static volatile boolean wantAtlasDump;
     static volatile BlazeTextures.BlazeTexture atlasTexture;
+    private static String lastAtlasLabel;
 
     private boolean matchesPipeDump(String locSeq) {
         for (String part : PIPE_DUMP.split(",")) {
@@ -605,7 +614,8 @@ final class BlazePass implements RenderPass {
                     + " n=" + indexCount + " fi=" + firstIndex + " bv=" + baseVertex
                     + " views=" + views.keySet() + " uniforms=" + uniforms.keySet()
                     + " stride=" + pipeline.source().getVertexFormat().getVertexSize()
-                    + " elements=" + pipeline.source().getVertexFormat().getElementAttributeNames());
+                    + " elements=" + pipeline.source().getVertexFormat().getElementAttributeNames()
+                    + " tex0=" + viewLabels.get("Sampler0"));
             sb.append(System.lineSeparator()).append("   LIGHT " + fmt(lightDump, 8)
                     + " PROJ " + fmt(projDump, 16) + " MV " + fmt(dynDump, 16)
                     + " MOD " + fmt(dynDump != null && dynDump.length >= 20
