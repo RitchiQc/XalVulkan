@@ -223,15 +223,24 @@ final class VkBlazeEncoder implements CommandEncoder {
         layouts.remove(handle);
         layoutAspects.remove(handle);
         if (!framebuffers.isEmpty() || !attachmentViews.isEmpty()) {
-            vkDeviceWaitIdle(vk);
-            for (long framebuffer : framebuffers.values()) {
-                vkDestroyFramebuffer(vk, framebuffer, null);
-            }
+            List<Long> fbs = new ArrayList<>(framebuffers.values());
+            List<Long> views = new ArrayList<>(attachmentViews.values());
             framebuffers.clear();
-            for (long attachment : attachmentViews.values()) {
-                vkDestroyImageView(vk, attachment, null);
-            }
             attachmentViews.clear();
+            Runnable destroy = () -> {
+                for (long framebuffer : fbs) {
+                    vkDestroyFramebuffer(vk, framebuffer, null);
+                }
+                for (long attachment : views) {
+                    vkDestroyImageView(vk, attachment, null);
+                }
+            };
+            if (frameOpen || currentRenderPass != 0) {
+                pendingDestroy.add(destroy);
+            } else {
+                vkDeviceWaitIdle(vk);
+                destroy.run();
+            }
         }
     }
 

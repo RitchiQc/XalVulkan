@@ -157,7 +157,7 @@ final class BlazePass implements RenderPass {
                 atlasTexture = view.texture;
                 if (DUMP_ATLAS) {
                     String lbl = view.texture.getLabel() + " " + view.texture.getWidth(0) + "x"
-                            + view.texture.getHeight(0);
+                            + view.texture.getHeight(0) + "@" + view.texture.image;
                     if (!lbl.equals(lastAtlasLabel)) {
                         lastAtlasLabel = lbl;
                         wantAtlasDump = true;

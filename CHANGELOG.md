@@ -1,4 +1,10 @@
 # Changelog
+## 0.19.45 (FIX destruction differee des framebuffers/vues + dump sur changement d'image d'atlas)
+
+- **Piste retenue pour « scroll Search Items apres Bamboo Fence Gate »** : quand le jeu invalide/recree `UI items atlas` (`invalidateItemAtlas` -> `close()` de l'ancienne texture + nouvelle texture, meme label 512x512), notre `VkBlazeEncoder.forget(handle)` detruisait **immediatement** tous les framebuffers et image views du cache (`vkDeviceWaitIdle` + `vkDestroyFramebuffer` / `vkDestroyImageView`) — y compris ceux references par la command buffer **en cours d'enregistrement** -> rendu de la frame et etat suivant corrompus (icones qui disparaissent).
+- **Correctif** : `forget()` **differe** la destruction (`pendingDestroy`, executee dans `cleanup()` apres le `vkQueueWaitIdle` du submit) quand une frame est ouverte (`frameOpen || currentRenderPass != 0`).
+- **Diagnostic** : le dump se declenche sur **changement d'image de l'atlas** (cle label+dims+handle d'image, plus seulement label+dims) et replanifie une 2e capture 30 frames plus tard (soit avant / apres la bascule).
+
 ## 0.19.44 (retrait du dump periodique - ecran noir)
 
 - **Regression 0.19.43** : le dump periodique (toutes les 20 frames, `debugDumpTexture` sur l'atlas ET sur la texture de frame) terminait et soumettait deux fois la command buffer en cours par frame de dump (`vkEndCommandBuffer` + submit + `vkQueueWaitIdle` + `frameOpen = false`) → ecran **completement noir**.
