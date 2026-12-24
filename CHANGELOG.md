@@ -1,4 +1,8 @@
 # Changelog
+## 0.19.24 (Phase 2.2 - diagnostic contour de bloc : extremes du buffer + flag NOLINES)
+
+- **Contour de bloc** : le dump verifie desormais tous les sommets references par les indices : `idxMax=47`, `vertices=48`, `horsGamme=[]`, extremes `x[2.75..3.75] y[-3.62..-2.62] z[-0.13..0.87]` (cube 1 bloc en repere camera) -> le buffer, les indices et les positions sont **entierement sains**. Nouveau flag `XALVULKAN_BLAZE_NOLINES` : les draws des pipelines `lines` / `lines_translucent` sont sautes, pour determiner si la ligne a l'infini vient bien d'eux ou d'un autre draw.
+
 ## 0.19.23 (Phase 2.2 - contour de bloc : epaississement neutralise)
 
 - **Contour de bloc (ligne a l'infini, toujours present malgre 0.19.21/0.19.22)** : le pipeline `lines` utilise le mode `LINES` (`VertexFormat$b.a` = LINES -> `LINE_LIST`, correct) et `rendertype_lines.vsh` epaissit chaque trait en decalant ses deux sommets : `lineOffset = vec2(-dir.y, dir.x) * LineWidth / ScreenSize` puis `gl_Position = (ndc1 +/- vec3(lineOffset, 0)) * w`. Les donnees du draw sont saines (dump : `Position/Color/Normal/LineWidth`, `stride=23`, `Normal=(0,0,127)`, `Globals.ScreenSize=(854,480)`, cube 1 bloc, `ModelViewMat` = rotation caméra, `72` indices) et la simulation du shader ne montre pas de NaN sur le cas dumpé : l'epaississement est donc **neutralise** (`lineOffset = vec2(0.0)` dans le patch GLSL). Les paires (start+offset, start-offset) deviennent degenerees et il reste la ligne `(2,1)` = l'arete : contour filaire 1 px. Si le contour redevient correct, le fautif est le calcul d'offset (LineWidth/ScreenSize/`gl_VertexIndex % 2`).

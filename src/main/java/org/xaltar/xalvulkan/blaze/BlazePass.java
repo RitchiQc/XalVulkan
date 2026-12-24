@@ -209,6 +209,7 @@ final class BlazePass implements RenderPass {
     private float[] lightDump;
     private float[] globalsDump;
     private static final String PIPE_DUMP = System.getenv("XALVULKAN_BLAZE_DUMPPIPE");
+    private static final boolean NO_LINES = System.getenv("XALVULKAN_BLAZE_NOLINES") != null;
     private int pipeDumpCount;
 
     private static float[] readFloats(BlazeResources.BlazeBuffer buffer, long offset, long length, int count) {
@@ -390,6 +391,9 @@ final class BlazePass implements RenderPass {
         }
         Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
         String locSeq = String.valueOf(pipeline.source().getLocation());
+        if (NO_LINES && locSeq.contains("/lines")) {
+            return;
+        }
         if (QUAD_TRACE && menuSeqOn) {
             String key = locSeq + "|" + lastTexture;
             int seen = seqCounts.merge(key, 1, Integer::sum);
@@ -549,6 +553,38 @@ final class BlazePass implements RenderPass {
                             k, idx, vd.getFloat(v), vd.getFloat(v + 4), vd.getFloat(v + 8), vd.capacity()))
                             .append(raw);
                 }
+            }
+            if (lastIndex != null) {
+                java.nio.ByteBuffer id = lastIndex.view.duplicate();
+                id.order(java.nio.ByteOrder.nativeOrder());
+                java.nio.ByteBuffer vd = lastVertex.view.duplicate();
+                vd.order(java.nio.ByteOrder.nativeOrder());
+                int stride = Math.max(1, pipeline.source().getVertexFormat().getVertexSize());
+                int idxMax = -1;
+                float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
+                float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+                java.util.TreeSet<Integer> outOfRange = new java.util.TreeSet<>();
+                for (int k = 0; k < indexCount; k++) {
+                    int idx = indexBytes == 2 ? (id.getShort(firstIndex * 2 + k * 2) & 0xFFFF)
+                            : id.getInt(firstIndex * 4 + k * 4);
+                    idxMax = Math.max(idxMax, idx);
+                    int v = (idx + baseVertex) * stride;
+                    if (v + 12 > vd.capacity()) {
+                        outOfRange.add(idx);
+                        continue;
+                    }
+                    float x = vd.getFloat(v), y = vd.getFloat(v + 4), z = vd.getFloat(v + 8);
+                    minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
+                    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
+                    if (Math.abs(x) > 64f || Math.abs(y) > 64f || Math.abs(z) > 64f
+                            || Float.isNaN(x) || Float.isNaN(y) || Float.isNaN(z)) {
+                        outOfRange.add(idx);
+                    }
+                }
+                sb.append(System.lineSeparator()).append(String.format(
+                        "   EXTREMES x[%.2f..%.2f] y[%.2f..%.2f] z[%.2f..%.2f] idxMax=%d vertices=%d horsGamme=%s",
+                        minX, maxX, minY, maxY, minZ, maxZ, idxMax,
+                        vd.capacity() / stride, outOfRange));
             }
             java.nio.file.Files.writeString(java.nio.file.Path.of(
                     System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
