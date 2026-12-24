@@ -138,6 +138,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             }
             frameOpen = true;
             snapshotCursor = 0L;
+            vertexShadow.clear();
             snapshotsThisFrame = 0;
             setsThisFrame = 0;
             drawsThisFrame = 0;
@@ -918,9 +919,47 @@ final class VkBlazeEncoder implements CommandEncoder {
                 target.put(source);
                 source.limit(limit);
             }
+            snapshotBuffer(buffer);
         } catch (Throwable error) {
             Blaze.fail(new IllegalStateException("Blaze3D Vulkan writeToBuffer : " + error, error));
         }
+    }
+
+    private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;
+    private final Map<Long, long[]> vertexShadow = new HashMap<>();
+
+    /**
+     * Copie l'etat du buffer dans l'arene de la frame : le jeu reecrit le meme buffer "immediate" pour chaque
+     * entite/item de la frame ; avec le lotissement, les draws deja enregistres doivent garder leurs vertices.
+     */
+    private void snapshotBuffer(BlazeResources.BlazeBuffer source) {
+        if (source.view == null || source.size() <= 0L || source.size() > SHADOW_MAX_BYTES) {
+            return;
+        }
+        long need = (source.size() + 255L) & ~255L;
+        long aligned = (snapshotCursor + 255L) & ~255L;
+        if (uniformSnapshot == null || aligned + need > uniformSnapshot.size()) {
+            if (uniformSnapshot != null) {
+                graveyard.add(uniformSnapshot);
+                snapshotsThisFrame++;
+            }
+            uniformSnapshot = new BlazeResources.BlazeBuffer(context,
+                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE, SNAPSHOT_BYTES, null);
+            snapshotCursor = 0L;
+            aligned = 0L;
+        }
+        ByteBuffer src = source.view.duplicate();
+        src.clear();
+        ByteBuffer dst = uniformSnapshot.view.duplicate();
+        dst.position((int) aligned);
+        dst.put(src);
+        snapshotCursor = aligned + need;
+        vertexShadow.put(source.buffer, new long[] {uniformSnapshot.buffer, aligned});
+    }
+
+    /** Ombre (buffer de l'arene, offset) du dernier contenu ecrit dans ce buffer pendant la frame, ou null. */
+    long[] vertexShadow(long buffer) {
+        return vertexShadow.get(buffer);
     }
 
     /** Buffer cree par un autre backend (GL) : repli propre au lieu d'une exception. */

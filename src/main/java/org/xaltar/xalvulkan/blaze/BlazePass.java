@@ -300,8 +300,13 @@ final class BlazePass implements RenderPass {
             return;
         }
         lastVertex = blaze;
+        long[] shadow = enc.vertexShadow(blaze.buffer);
         try (MemoryStack stack = stackPush()) {
-            vkCmdBindVertexBuffers(cmd, slot, stack.longs(blaze.buffer), stack.longs(0L));
+            if (shadow != null) {
+                vkCmdBindVertexBuffers(cmd, slot, stack.longs(shadow[0]), stack.longs(shadow[1]));
+            } else {
+                vkCmdBindVertexBuffers(cmd, slot, stack.longs(blaze.buffer), stack.longs(0L));
+            }
         }
         if (bindTrace++ < 6) {
             Blaze.trace("bind vertex slot " + slot + " stride-size " + blaze.size());
@@ -325,7 +330,12 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
             return;
         }
-        vkCmdBindIndexBuffer(cmd, blaze.buffer, 0L, BlazeState.indexType(type.bytes));
+        long[] shadow = enc.vertexShadow(blaze.buffer);
+        if (shadow != null) {
+            vkCmdBindIndexBuffer(cmd, shadow[0], shadow[1], BlazeState.indexType(type.bytes));
+        } else {
+            vkCmdBindIndexBuffer(cmd, blaze.buffer, 0L, BlazeState.indexType(type.bytes));
+        }
         lastIndex = blaze;
         indexBytes = type.bytes;
         if (bindTrace++ < 6) {
