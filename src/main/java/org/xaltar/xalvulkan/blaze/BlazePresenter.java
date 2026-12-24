@@ -159,12 +159,13 @@ final class BlazePresenter implements AutoCloseable {
             }
         }
         presentCount++;
-        if (BlazePass.wantAtlasDump
-                || (BlazePass.dumpPeriodic() && presentCount % 20 == 0 && atlasDumps < 400)) {
+        if (BlazePass.wantAtlasDump) {
             BlazePass.wantAtlasDump = false;
-            int slot = atlasDumps++ % 8;
-            enc.debugDumpTexture(BlazePass.atlasTexture, "UI items atlas #" + slot);
-            enc.debugDumpTexture(view.texture, "Main frame #" + slot);
+            if (atlasDumps++ < 8) {
+                int slot = atlasDumps % 8;
+                enc.debugDumpTexture(BlazePass.atlasTexture, "UI items atlas #" + slot);
+                enc.debugDumpTexture(view.texture, "Main frame #" + slot);
+            }
         }
         VkCommandBuffer cmd = enc.frame();
         enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

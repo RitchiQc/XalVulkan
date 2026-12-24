@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.44 (retrait du dump periodique - ecran noir)
+
+- **Regression 0.19.43** : le dump periodique (toutes les 20 frames, `debugDumpTexture` sur l'atlas ET sur la texture de frame) terminait et soumettait deux fois la command buffer en cours par frame de dump (`vkEndCommandBuffer` + submit + `vkQueueWaitIdle` + `frameOpen = false`) → ecran **completement noir**.
+- **Retrait** : les readbacks de l'atlas/op de la frame ne se declenchent plus que sur drapeau (`wantAtlasDump`, changement d'atlas) et restent desactives par defaut (sans `XALVULKAN_BLAZE_DUMPATLAS`). La 0.19.42 (dump sur changement d'atlas) redevient le comportement de diagnostic.
+
 ## 0.19.43 (Phase 2.2 - diagnostic inventaire : captures periodiques pendant le scroll)
 
 - **Resultat du dump 0.19.42** (scenario : onglet Search Items, scroll jusqu'a Bamboo Fence Gate) :
