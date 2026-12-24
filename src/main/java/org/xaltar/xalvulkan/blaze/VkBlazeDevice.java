@@ -77,8 +77,14 @@ final class VkBlazeDevice implements GpuDevice {
     @Override
     public GpuSampler createSampler(AddressMode addressU, AddressMode addressV,
             FilterMode min, FilterMode mag, int anisotropy, OptionalDouble maxLod) {
-        return new BlazeSampler(context, addressU, addressV, min, mag, anisotropy, maxLod,
-                BlazeFeatures.anisotropy);
+        try {
+            return new BlazeSampler(context, addressU, addressV, min, mag, anisotropy, maxLod,
+                    BlazeFeatures.anisotropy);
+        } catch (Throwable error) {
+            Blaze.logFailure("createSampler " + addressU + "/" + addressV + " " + min + "/" + mag
+                    + " aniso " + anisotropy + " maxLod " + maxLod, error);
+            throw error;
+        }
     }
 
     @Override
@@ -96,8 +102,13 @@ final class VkBlazeDevice implements GpuDevice {
             LOG.info("Blaze3D Vulkan : texture #" + (index + 1) + " " + label + " " + width + "x" + height
                     + " " + format + " mips " + mipLevels + " usage " + usage);
         }
-        return new BlazeTextures.BlazeTexture(context, usage, label, format,
-                width, height, depthOrLayers, mipLevels);
+        try {
+            return new BlazeTextures.BlazeTexture(context, usage, label, format,
+                    width, height, depthOrLayers, mipLevels);
+        } catch (Throwable error) {
+            Blaze.logFailure("createTexture " + label, error);
+            throw error;
+        }
     }
 
     @Override
@@ -116,7 +127,16 @@ final class VkBlazeDevice implements GpuDevice {
                     GpuTexture.USAGE_TEXTURE_BINDING, TextureFormat.RGBA8, 1, 1, 1, 1);
         }
         Blaze.step("vue " + blaze.getLabel() + " mip " + baseMip + "+" + mipLevels);
-        return new BlazeTextures.BlazeTextureView(context, blaze, baseMip, mipLevels);
+        try {
+            return new BlazeTextures.BlazeTextureView(context, blaze, baseMip, mipLevels);
+        } catch (Throwable error) {
+            Blaze.logFailure("createTextureView " + blaze.getLabel() + " mip " + baseMip + "+" + mipLevels
+                    + " (texture " + blaze.getWidth(0) + "x" + blaze.getHeight(0) + " fmt " + blaze.vkFormat
+                    + " aspect " + blaze.aspect + " couches " + blaze.getDepthOrLayers()
+                    + " mips " + blaze.getMipLevels() + " closed " + blaze.isClosed()
+                    + " image " + blaze.image + ")", error);
+            throw error;
+        }
     }
 
     @Override

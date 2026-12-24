@@ -1,4 +1,12 @@
 # Changelog
+## 0.19.54 (diagnostic : arret sans crash report — journal d'etapes, piles de threads, echecs du device)
+
+- Constat sur un pack (199 mods, AMD RX 9070 XT) : le jeu s'arrete juste apres `vue minecraft:missing/0 mip 0+1` (1024x1024 RGBA8), **sans** rapport de crash Java, **sans** `hs_err`, **sans** `Blaze.fail` — seul le hook d'arret s'execute.
+- **Arret trace** : le hook d'arret ecrit `%TEMP%\xal-shutdown.txt` = derniere etape, anneau des 80 dernieres etapes horodatees, et **piles de tous les threads**.
+- **Exceptions non attrapees** : `Thread.setDefaultUncaughtExceptionHandler` ecrit `%TEMP%\xal-uncaught-<thread>.txt` (thread, etape courante, pile complete).
+- **Echecs du device captures** : `createTexture`, `createTextureView`, `createSampler` journalisent toute `Throwable` (avec dimensions/format/mips/couches/etat) dans `%TEMP%\xal-fail.txt` et sur stderr avant de la relancer.
+- Aucun changement de comportement de rendu.
+
 ## 0.19.53 (perf : memoire hote CACHEE, pooling des buffers, uploads textures en arene, plus d'attentes par ressource)
 
 - **Memoire hote CACHEE** : `BlazeResources.memoryType` prend d'abord un type `HOST_VISIBLE|HOST_COHERENT|HOST_CACHED` (0xE) au lieu du type coherent simple (0x6, non cache) -> lectures/ecritures CPU des buffers ~10x plus rapides (snapshot d'uniforme 1,0 µs -> ~0,3 µs, shadow 25 µs -> 1 µs). Le `PIPEDUMP`/`xal-perf.txt` liste les types de memoire (`mem=`).

@@ -37,7 +37,20 @@ public final class Blaze {
     private static volatile String lastStep = "demarrage";
 
     static {
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            try {
+                String safe = thread.getName().replaceAll("[^A-Za-z0-9]", "_");
+                java.io.StringWriter sw = new java.io.StringWriter();
+                sw.append("thread=").append(thread.getName()).append(" etape=").append(lastStep)
+                        .append(System.lineSeparator());
+                error.printStackTrace(new java.io.PrintWriter(sw));
+                java.nio.file.Files.writeString(java.nio.file.Path.of(System.getProperty("java.io.tmpdir"),
+                        "xal-uncaught-" + safe + ".txt"), sw.toString());
+            } catch (Throwable ignored) {
+            }
+        });
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            dumpDiagnostics("arret");
             flushTrace();
             System.out.println("[XalVulkan] Blaze3D derniere etape avant arret : " + lastStep);
         }, "xalvulkan-blaze-trace"));
@@ -47,6 +60,61 @@ public final class Blaze {
     private static final boolean TRACE_ENABLED = System.getenv("XALVULKAN_BLAZE_TRACE") != null;
     private static final StringBuilder TRACE_BUFFER = new StringBuilder(1 << 16);
     private static int tracePending;
+    private static final java.util.ArrayDeque<String> STEP_RING = new java.util.ArrayDeque<>();
+
+    private static synchronized void recordStep(String message) {
+        STEP_RING.addLast((System.currentTimeMillis() % 3600000L) + " " + message);
+        while (STEP_RING.size() > 80) {
+            STEP_RING.removeFirst();
+        }
+    }
+
+    /** Ecrit l'etat au moment de l'arret (derniere etape, anneau des etapes, piles de tous les threads). */
+    static synchronized void dumpDiagnostics(String reason) {
+        StringBuilder sb = new StringBuilder(8192);
+        sb.append("=== ").append(reason).append(" : ").append(lastStep).append(System.lineSeparator());
+        if (STEP_RING != null) {
+            for (String entry : STEP_RING) {
+                sb.append("  ").append(entry).append(System.lineSeparator());
+            }
+        }
+        sb.append("--- threads ---").append(System.lineSeparator());
+        try {
+            for (java.util.Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
+                Thread thread = entry.getKey();
+                sb.append('"').append(thread.getName()).append("\" ").append(thread.getState())
+                        .append(System.lineSeparator());
+                for (StackTraceElement element : entry.getValue()) {
+                    sb.append("    at ").append(element).append(System.lineSeparator());
+                }
+                if (sb.length() > 300000) {
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.nio.file.Files.writeString(java.nio.file.Path.of(
+                    System.getProperty("java.io.tmpdir"), "xal-shutdown.txt"), sb.toString());
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Trace une erreur du backend (meme si elle est ensuite relancee) dans %TEMP%\xal-fail.txt. */
+    static void logFailure(String context, Throwable error) {
+        try {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            sw.append("=== ").append(context).append(" (thread ").append(Thread.currentThread().getName())
+                    .append(", etape ").append(lastStep).append(')').append(System.lineSeparator());
+            error.printStackTrace(new java.io.PrintWriter(sw));
+            System.err.println("[XalVulkan] echec " + context + " : " + error);
+            error.printStackTrace();
+            java.nio.file.Files.writeString(java.nio.file.Path.of(
+                    System.getProperty("java.io.tmpdir"), "xal-fail.txt"), sw.toString(),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception ignored) {
+        }
+    }
 
     private static synchronized void append(String message) {
         try {
@@ -77,6 +145,7 @@ public final class Blaze {
 
     public static void trace(String message) {
         lastStep = message;
+        recordStep(message);
         if (TRACE_ENABLED) {
             append(message);
         }
