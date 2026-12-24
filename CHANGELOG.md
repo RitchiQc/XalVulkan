@@ -1,4 +1,11 @@
 # Changelog
+## 0.19.16 (Phase 2.2 - defines des pipelines injectes : transparence cutout et icones d'inventaire)
+
+- **Cause racine des blocs/items a transparence buggues (Short Grass, feuilles, fleurs...) et de l'inventaire vide** : les `#define` du `RenderPipeline` (`RenderPipeline.getShaderDefines().asSourceDirectives()` : `ALPHA_CUTOUT`, `EMISSIVE`, `NO_OVERLAY`, `APPLY_TEXTURE_MATRIX`, `PER_FACE_LIGHTING`, `NO_CARDINAL_LIGHTING`...) n'etaient **jamais injectes** dans nos shaders (le jeu le fait dans `GlslCompiler` pour OpenGL, nous lisions le source brut).
+  - Sans `#define ALPHA_CUTOUT`, le `#ifdef ALPHA_CUTOUT { if (color.a < ALPHA_CUTOUT) discard; }` de `terrain.fsh` / `entity.fsh` etait compile hors : les pixels transparents de l'herbe courte, des feuilles, des fleurs et des items cutout etaient dessines (cubes/carres opaques au lieu d'une decoupe).
+  - Sans `#define EMISSIVE`, `entity.vsh` gardait `lightMapColor = texelFetch(Sampler2, UV2 / 16, 0)`. Les icones d'items rendues dans le GUI n'ont pas de lightmap liee (Sampler2 = texture dummy 1x1 noire) -> `color *= lightMapColor` = `(0,0,0,0)` -> **icones d'inventaire invisibles / transparentes**.
+- `BlazeShaders.compile` prend desormais les directives (`injectDefines`, inserees juste apres la ligne `#version`) et `BlazePipelines` passe `source.getShaderDefines().asSourceDirectives()` au vertex et au fragment ; trace `pipeline <label> defines : ...`.
+
 ## 0.19.15 (Phase 2.2 - regeneration : uniformes ecrases par le lotissement)
 
 - **Textures melangees, icones d'inventaire invisibles, parties d'entites manquantes, surfaces visibles selon l'angle** : regression introduite par le lotissement de 0.19.14. Le buffer de copie des uniformes (`snapshotUniform`, 16 Mo par frame) **repartait a l'offset 0 quand il etait plein** et **ecrasait les uniformes des draws deja enregistres** dans le meme command buffer (une frame entiere etant desormais enregistree avant d'etre soumise, le volume depassait 16 Mo dans le monde). Desormais, au debordement, un **nouveau buffer de snapshot** est alloue et l'ancien reste intact jusqu'a la soumission (puis libere par le cimetiere). Plus aucune donnee d'uniform n'est ecrasee.

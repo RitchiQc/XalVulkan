@@ -124,7 +124,16 @@ final class BlazeShaders {
 
     static byte[] compile(String key, boolean vertex, String glsl,
             Map<String, Integer> bindings, Map<String, Integer> locations) {
+        return compile(key, vertex, glsl, bindings, locations, "");
+    }
+
+    /** Compile avec les defines du RenderPipeline (ex : ALPHA_CUTOUT, EMISSIVE, APPLY_TEXTURE_MATRIX). */
+    static byte[] compile(String key, boolean vertex, String glsl,
+            Map<String, Integer> bindings, Map<String, Integer> locations, String defines) {
         String patched = patch(glsl, vertex, bindings, locations);
+        if (defines != null && !defines.isEmpty()) {
+            patched = injectDefines(patched, defines);
+        }
         if (System.getenv("XALVULKAN_BLAZE_DUMPSHADERS") != null) {
             try {
                 java.nio.file.Files.writeString(java.nio.file.Path.of(
@@ -133,6 +142,15 @@ final class BlazeShaders {
             }
         }
         return GlslToSpirv.compile(key, vertex, patched);
+    }
+
+    /** Insere les {@code #define} du pipeline juste apres la ligne {@code #version}. */
+    private static String injectDefines(String glsl, String defines) {
+        int index = glsl.indexOf('\n');
+        if (glsl.startsWith("#version") && index >= 0) {
+            return glsl.substring(0, index + 1) + defines + "\n" + glsl.substring(index + 1);
+        }
+        return defines + "\n" + glsl;
     }
 
     static String patch(String glsl, boolean vertex,

@@ -129,13 +129,16 @@ final class BlazePipelines {
             LOG.info("Blaze3D Vulkan : pipeline " + label + " (samplers " + samplerNames.size()
                     + ", uniforms " + uniformTypes.size() + ")");
         }
+        String defines = source.getShaderDefines() == null ? ""
+                : source.getShaderDefines().asSourceDirectives();
+        Blaze.trace("pipeline " + label + " defines : " + defines.replace("\n", " | "));
         byte[] vertex = BlazeShaders.compile(label + ":v", true, vertexSource, bindings,
-                vertexLocations(source));
+                vertexLocations(source), defines);
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline vertex SPIR-V ok (" + vertex.length + " octets)");
         }
         byte[] fragment = BlazeShaders.compile(label + ":f", false, fragmentSource, bindings,
-                BlazeShaders.outputLocations(vertexSource));
+                BlazeShaders.outputLocations(vertexSource), defines);
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline fragment SPIR-V ok (" + fragment.length + " octets)");
         }
