@@ -173,7 +173,8 @@ public final class Blaze {
             return "auto";
         }
         if (normalized.equals("true") || normalized.equals("on") || normalized.equals("1")
-                || normalized.equals("vulkan")) {
+                || normalized.equals("vulkan") || normalized.equals("force")
+                || normalized.equals("forced") || normalized.equals("always")) {
             return "vulkan";
         }
         return null;
@@ -330,6 +331,11 @@ public final class Blaze {
         if (current != null) {
             current.forgetBuffer(buffer);
         }
+    }
+
+    /** Derniere etape enregistree par le backend (diagnostic). */
+    public static String lastStep() {
+        return lastStep;
     }
 
     public static boolean active() {

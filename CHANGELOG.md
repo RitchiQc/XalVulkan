@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.63 (FIX : `-Dxalvulkan.blaze=force` etait ignore, le jeu restait en OpenGL)
+
+- **Cause** : `Blaze.detectMode()` n acceptait que `auto`, `true|on|1` et `vulkan` ; la valeur `force` retombait sur `null` -> `REQUESTED=false` -> aucun backend Vulkan installe, `-Dxalvulkan.blaze.sodium` restait donc sans effet (jeu en OpenGL, ~1350 FPS).
+- **Correctif** : `force`, `forced` et `always` sont acceptes comme alias de `vulkan`. Documentation inchangee : `-Dxalvulkan.blaze=vulkan -Dxalvulkan.blaze.sodium` reste la forme recommandee (le module Sodium reste en opt-in).
+- **Diagnostic** : `SodiumVk.active()` journalise une seule fois pourquoi le module est inactif (`backend Vulkan inactif`, drapeau manquant, mod `sodium` absent) et `Blaze.lastStep()` est expose.
 ## 0.19.62 (Sodium-Vulkan : fidelite de la passe et options Sodium)
 
 - **Passe indexee** : comme Sodium, l index par region (tessellation indexee) n est utilise que pour le translucide (`pass.isTranslucent() && indexed`) ; les passes SOLID/CUTOUT utilisent l index partage (`SharedQuadIndexBuffer`) avec `ensureCapacity`.
