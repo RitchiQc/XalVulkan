@@ -1,29 +1,40 @@
-#version 330 core
+#version 450
 
-in vec4 vColor;
-in vec2 vUV;
-in float vFragDistance;
-flat in float vCutoff;
+layout(location = 0) in vec4 v_Color;
+layout(location = 1) in vec2 v_TexCoord;
+layout(location = 2) in vec2 v_FragDistance;
+layout(location = 3) flat in uint v_Material;
 
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
 
-uniform Globals {
-    mat4 Proj;
+layout(set = 0, binding = 0, std140) uniform Globals {
+    mat4 Projection;
     mat4 ModelView;
     vec4 FogColor;
-    vec4 FogRange;
-    vec4 AtlasInfo;
-    vec4 Misc;
-};
+    vec2 EnvironmentFog;
+    vec2 RenderFog;
+    vec2 TexCoordShrink;
+    vec2 TexelSize;
+} u_Globals;
 
-uniform sampler2D u_BlockTex;
+layout(set = 0, binding = 1) uniform sampler2D u_BlockTex;
+
+layout(push_constant) uniform Region {
+    vec4 RegionOffset; // w = cutout actif (0/1)
+} u_Region;
+
+const float CUTOFFS[4] = float[4](0.0, 0.01, 0.5, 1.0);
+
+float linearFog(float distance, float start, float end) {
+    return clamp((distance - start) / max(end - start, 0.0001), 0.0, 1.0);
+}
 
 void main() {
-    vec4 color = texture(u_BlockTex, vUV) * vColor;
-    if (Misc.y > 0.5 && color.a < vCutoff) {
+    vec4 color = texture(u_BlockTex, v_TexCoord) * v_Color;
+    if (u_Region.RegionOffset.w > 0.5 && color.a < CUTOFFS[(v_Material >> 1u) & 3u]) {
         discard;
     }
-    float span = max(FogRange.w - FogRange.z, 0.0001);
-    float fog = clamp((vFragDistance - FogRange.z) / span, 0.0, 1.0);
-    fragColor = vec4(mix(color.rgb, FogColor.rgb, fog * FogColor.a), color.a);
+    float fog = max(linearFog(v_FragDistance.y, u_Globals.EnvironmentFog.x, u_Globals.EnvironmentFog.y),
+                    linearFog(v_FragDistance.x, u_Globals.RenderFog.x, u_Globals.RenderFog.y));
+    fragColor = vec4(mix(color.rgb, u_Globals.FogColor.rgb, fog * u_Globals.FogColor.a), color.a);
 }

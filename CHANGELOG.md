@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.61 (Sodium-Vulkan : terrain de Sodium rendu en Vulkan natif — pipeline, uniforms, draws indirects, mixin `DefaultChunkRenderer`)
+
+- **Renderer de terrain Vulkan** (`SodiumVkTerrains`, package `org.xaltar.xalvulkan.blaze`) : le `DefaultChunkRenderer` de Sodium 0.8.x est remplace (mixin `DefaultChunkRendererMixin`, `@Inject HEAD + cancel`) par un rendu Vulkan dans la frame XalVulkan, toujours derriere `-Dxalvulkan.blaze.sodium`.
+- **Pipelines** : un `VkPipeline` par passe (SOLID / CUTOUT / TRANSLUCENT, etats cull/depth/blend repris du `RenderPipeline` vanilla de la passe), vertex input du format `CompactChunkVertex` (stride 20 : `uvec2` position, `RGBA8` couleur normalisee, `u16x2` texcoord, `u8x4` lumiere/materiau/index de section), push constant par region (`origin - camera` + cutout), `VK_DYNAMIC_STATE_VIEWPORT/SCISSOR`.
+- **Descriptors** : set 0 = UBO `Globals` (projection, modelview, brouillard, shrink texcoord, taille de texel), atlas de blocs (sampler de la passe) et lightmap (`LightTexture` + sampler clamp/linear) ; ring de 64 sets/buffers indexe sur le numero de frame Vulkan (`VkBlazeEncoder.frameSerial()`), aucune reecriture d'un set encore en vol.
+- **Draws indirects** : les `MultiDrawBatch` de Sodium (pointeurs par commande) sont traduits en `VkDrawIndexedIndirectCommand` dans un tampon hote dedie (262 144 commandes), `vkCmdDrawIndexedIndirect` par region ; index partage pour les passes opaques, index par region pour le translucide indexe.
+- **Shaders** (`assets/xalvulkan/shaders/sodium/terrain.vsh|fsh`, GLSL 450) : decodage exact du format compact (position 20 bits deinterleavee, section locale `_draw_id`, lumiere `xy/256`, cutoff `(material >> 1) & 3`), brouillard cylindrique + spherique (environmental + render), atlas + lightmap. Le fondu de chunk (`u_chunkFades`) n'est pas encore reproduit (cutout actif par push constant).
+- **Divers** : `VkBlazeEncoder.frameSerial()` (compteur de frame), `xalvulkan.sodium.mixins.json` + `DefaultChunkRendererMixin`. Aucun changement pour les joueurs tant que `-Dxalvulkan.blaze.sodium` n'est pas passe.
+
 ## 0.19.60 (socle du module Sodium-Vulkan : buffers et CommandList de Sodium sur Vulkan, dormant)
 
 - **Objectif** : faire tourner le renderer de terrain OpenGL de Sodium 0.8.x sur le backend Vulkan de XalVulkan (approche mixins, comme Polydium). Ce socle ne change rien au jeu tant que le renderer de terrain n est pas branche : tout est derriere `-Dxalvulkan.blaze.sodium`.

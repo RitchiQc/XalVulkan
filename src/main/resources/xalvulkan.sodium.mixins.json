@@ -5,7 +5,8 @@
   "plugin": "org.xaltar.xalvulkan.sodium.mixin.SodiumMixinPlugin",
   "client": [
     "GlBufferMixin",
-    "GLRenderDeviceMixin"
+    "GLRenderDeviceMixin",
+    "DefaultChunkRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 0

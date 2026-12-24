@@ -5,6 +5,14 @@ sans forker Sodium (approche mixins, comme Polyfrost/Polydium). Reference de lic
 (pas de copie de code, on reimplemente). Blueprint public : Polydium `vulkan/sodium/SodiumVulkan.java` (483 lignes) +
 15 mixins `mixin/client/perf/sodium/vulkan/*`.
 
+## Deja en place (0.19.61)
+- SodiumVkTerrains (package org.xaltar.xalvulkan.blaze) : renderer de terrain Vulkan complet (1.21.11, compileOnly Sodium) :
+  - pipeline par (render pass, formats, RenderPipeline de la passe) — vertex input = CompactChunkVertex (stride 20 : R32G32_UINT @0, R8G8B8A8_UNORM @8, R16G16_UINT @12, R8G8B8A8_UINT @16), push constant 16 octets par region (origin - camera, w = cutout), VK_DYNAMIC_STATE_VIEWPORT/SCISSOR.
+  - set 0 : UBO Globals (projection, modelview, FogColor, EnvironmentFog, RenderFog, TexCoordShrink, TexelSize) + sampler atlas (pass.getAtlas()) + sampler lightmap (Minecraft.gameRenderer.lightTexture()), ring de 64 sets indexes sur VkBlazeEncoder.frameSerial().
+  - boucle de rendu identique a Sodium : list.iterator(pass.isTranslucent()), egion.getStorage/getCachedBatch (rempli une fois via illCommandBuffer expose par mixin), sharedIndexBuffer.ensureCapacity (opaques), kCmdDrawIndexedIndirect par region (commands builds depuis MultiDrawBatch dans un tampon hote de 262 144 commandes).
+  - DefaultChunkRendererMixin (@Inject HEAD + cancel quand SodiumVk.active()), xalvulkan.sodium.mixins.json mis a jour.
+- Shaders ssets/xalvulkan/shaders/sodium/terrain.vsh|fsh (GLSL 450) : decodage exact du format compact, lumiere xy/256, cutoff (material>>1)&3 (passe CUTOUT), brouillard cylindrique + spherique. Fondu de chunk (u_chunkFades) pas encore branche.
+
 ## Deja en place (0.19.60)
 - `build.gradle.kts` : depot `https://api.modrinth.com/maven`, `modCompileOnly maven.modrinth:sodium:mc1.21.11-0.8.12-fabric` (1.21.11 seulement) ; sources `org.xaltar.xalvulkan.sodium.*` exclues des autres cibles.
 - `xalvulkan.sodium.mixins.json` + `SodiumMixinPlugin` (mixins appliques seulement si `sodium` present).
@@ -41,8 +49,8 @@ Lumiere : `lightUV = a_LightAndData.xy / 256.0`.
 - fragment : `color = texture(atlas, uv) * v_Color` ; cutout (`discard` si alpha < seuil du material : 0 / 0.01 / 0.5 / 1.0) pour la passe cutout ; fog lineaire (cylindrique + sphérique) avec `fadeFactor`.
 - etat par passe : blend/opacite et depth depuis `TerrainRenderPass.getPipeline()` (SOLID/CUTOUT : depth test LEQUAL, ecriture ; TRANSLUCENT : blend SRC_ALPHA/ONE_MINUS_SRC_ALPHA, pas d ecriture profondeur).
 
-## A faire (0.19.61+)
-1. `SodiumVkPipelines` (dans `org.xaltar.xalvulkan.blaze` pour acceder aux internes) : creer un `VkPipeline` par passe depuis nos GLSL `assets/xalvulkan/shaders/sodium/terrain.vsh|fsh` (compiles par `BlazeShaders`/shaderc), layout = set 0 (Globals, Region, BlockTex, LightTex), vertex input = 4 attributs du format compact (R32G32_UINT, R32G32B32A32_UINT? cf. couleurs), etat blend/depth parametre.
-2. `BlazeSodiumTerrain.render(...)` : ouvrir une passe sur `target.getColorTextureView()/getDepthTextureView()` (encoder `beginPass`), set pipeline + atlas + lightmap + Globals, boucler les regions : UBO region (offset dynamique), `setVertexBuffer(0, geometry)`, `setIndexBuffer(shared|region)`, remplir le buffer indirect (mappe) et `BlazeVulkanBridge.drawIndexedIndirect`.
-3. `DefaultChunkRendererMixin` (`@Inject(method="render", at=HEAD, cancellable=true)`) + invoker pour `fillCommandBuffer` et accesseur `sharedIndexBuffer`.
-4. Tester (Sodium 0.8.12 + XalVulkan seuls, `-Dxalvulkan.blaze.sodium -Dxalvulkan.blaze.force`), puis Iris (shaders off), puis retirer `sodium` de `blockingMods()` en `auto`.
+## A faire (0.19.62+)
+1. Valider en jeu (Sodium 0.8.12 + XalVulkan seuls, `-Dxalvulkan.blaze.sodium -Dxalvulkan.blaze.force`) : verifier que la passe Vulkan s ouvre bien hors render pass (`encoder.currentRenderPassHandle() == 0` attendu car `ChunkSectionsToRender.renderGroup` est annule avant l ouverture de la passe vanilla).
+2. Fondu de chunk (`u_chunkFades` / `ChunkData` UBO) et echantillonnage `sampleNearest`/RGSS de Sodium si l atlas bave.
+3. Tester avec Iris (shaders off, puis shaderpack : le chemin Iris + XalVulkan passe par la composition), puis retirer `sodium` de `blockingMods()` en mode `auto`.
+4. Cedric : quand le rendu est valide, activer le module par defaut (retirer le drapeau) et mesurer les FPS vs Sodium OpenGL.

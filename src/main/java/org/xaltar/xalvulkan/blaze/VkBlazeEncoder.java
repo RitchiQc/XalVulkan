@@ -227,6 +227,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     private final java.util.concurrent.locks.ReentrantLock frameLock = new java.util.concurrent.locks.ReentrantLock();
     private final List<Runnable> deferredUploads = new ArrayList<>();
     private long currentRenderPass;
+    private int frameSerial;
     private GpuTextureView dummyView;
     private BlazeResources.BlazeBuffer uniformSnapshot;
     private long snapshotCursor;
@@ -282,6 +283,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                         .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer (blaze)");
             }
             frameOpen = true;
+            frameSerial++;
             snapshotCursor = 0L;
             stagingCursor = 0L;
             vertexShadow.clear();
@@ -529,6 +531,11 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     long currentRenderPassHandle() {
         return currentRenderPass;
+    }
+
+    /** Numero de frame Vulkan (incremente a chaque ouverture de frame). */
+    int frameSerial() {
+        return frameSerial;
     }
 
     void beginRenderPass(long handle) {
