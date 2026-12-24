@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.25 (Phase 2.2 - contour de bloc : shader `lines` minimal)
+
+- **Le pipeline `lines` est bien la source de la ligne a l'infini** : avec `XALVULKAN_BLAZE_NOLINES` (draws `lines` sautes) la ligne disparait. Le buffer etant verifie sain (0.19.24), le shader `rendertype_lines.vsh` du jeu est remplace pour ce pipeline par un **shader minimal** (`gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0)`, couleur du sommet * `ColorModulator`, sans epaississement par offset perpendiculaire, sans `gl_VertexIndex % 2`, sans `ScreenSize`). Le contour doit devenir un cube filaire 1 px. Si c'est le cas, le fautif etait dans le shader du jeu / les patchs appliques dessus ; sinon l'etat du pipeline (`cull`/blend/depth) reste a examiner.
+- Rappel `XALVULKAN_BLAZE_NOLINES` : saute les draws `lines` / `lines_translucent`.
+
 ## 0.19.24 (Phase 2.2 - diagnostic contour de bloc : extremes du buffer + flag NOLINES)
 
 - **Contour de bloc** : le dump verifie desormais tous les sommets references par les indices : `idxMax=47`, `vertices=48`, `horsGamme=[]`, extremes `x[2.75..3.75] y[-3.62..-2.62] z[-0.13..0.87]` (cube 1 bloc en repere camera) -> le buffer, les indices et les positions sont **entierement sains**. Nouveau flag `XALVULKAN_BLAZE_NOLINES` : les draws des pipelines `lines` / `lines_translucent` sont sautes, pour determiner si la ligne a l'infini vient bien d'eux ou d'un autre draw.
