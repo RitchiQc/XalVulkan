@@ -637,6 +637,21 @@ final class BlazePass implements RenderPass {
                 }
                 sb.append(System.lineSeparator()).append("   INDICES " + list);
             }
+            if (lastIndex != null && lastVertex != null && indexCount <= 96 && indexCount % 6 == 0
+                    && pipeline.source().getVertexFormat().getVertexSize() == 24) {
+                java.nio.ByteBuffer qv = lastVertex.view.duplicate();
+                qv.order(java.nio.ByteOrder.nativeOrder());
+                StringBuilder qs = new StringBuilder("   QUADS");
+                for (int q = 0; q < indexCount / 6; q++) {
+                    int v = (baseVertex + q * 4) * 24;
+                    if (v + 24 > qv.capacity()) {
+                        break;
+                    }
+                    qs.append(String.format(" [%d pos(%.0f,%.0f) uv(%.4f,%.4f)]", q,
+                            qv.getFloat(v), qv.getFloat(v + 4), qv.getFloat(v + 12), qv.getFloat(v + 16)));
+                }
+                sb.append(System.lineSeparator()).append(qs);
+            }
             java.nio.file.Files.writeString(java.nio.file.Path.of(
                     System.getProperty("java.io.tmpdir"), "xal-quads.txt"),
                     sb + System.lineSeparator(),

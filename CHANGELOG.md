@@ -1,4 +1,11 @@
 # Changelog
+## 0.19.34 (Phase 2.2 - FIX contour de bloc : alignement du stride 23 -> 24)
+
+- **Cause du contour « a l'infini »** : en Vulkan, le `stride` d'un vertex binding doit etre un **multiple de 4** (`VUID-VkVertexInputBindingDescription-stride`). Le format `POSITION_COLOR_NORMAL_LINE_WIDTH` du jeu a `LineWidth` (R32_SFLOAT) a l'**offset 19** → stride **23** → lecture des vertices de travers (positions aberrantes) → lignes infinies. Le dump du shader `lines` patché (0.19.33) confirme que le shader est sain (`lineOffset = vec2(0.0)`, z-remap ok, attributs 0/1/2 = Position/Color/Normal).
+- **Correctif** : nouveau mixin `VertexFormatAlignMixin` (`VertexFormat.Builder.add`) qui aligne `LineWidth` sur 4 octets avant de l'ajouter : offset 19 → **20**, stride 23 → **24** (conforme Vulkan). Exactement le correctif du backport Vulkan de Mojang repris par Polydium (`MixinVulkanBackendListVertexAlign`). Le format étant partagé entre l'écriture CPU (BufferBuilder) et le pipeline, tout le backend suit automatiquement (stride et offsets depuis `VertexFormat`).
+- **Resultat du run 0.19.33** : `UI items atlas` est **correctement rempli** — `DUMPTEX` nonNoirs 28918 (11,03%), alpha255 28934, `CELLS` **58/256 cellules** remplies (rangées y=12..15 = pixels y 384..512, la ou le jeu rend les icones). L'atlas n'est donc ni vide ni partiel.
+- **Diagnostic en plus** : `PIPEDUMP` ajoute `QUADS [q pos(x,y) uv(u,v)] ...` (1 ligne par quad, format stride 24, ≤ 96 indices) pour verifier les UV des 12/18 quads d'icones.
+
 ## 0.19.33 (Phase 2.2 - diagnostic : readback de l'atlas par la vue liee + dump shaders)
 
 - **Resultat du run 0.19.32** (recherche « cr » faite, fermeture propre, 0 `FAIL`) :
