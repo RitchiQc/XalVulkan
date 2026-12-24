@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.41 (Phase 2.2 - diagnostic inventaire : indices lus depuis le shadow index)
+
+- **Retour utilisateur 0.19.40** : toujours 2 icones visibles apres « cr ». Le dump 0.19.39 montrait deja le bon shadow vertex (36 quads) → reste a verifier le **shadow de l'index buffer**, que `INDICES` n'a jamais lu (il lisait la source).
+- **Diagnostic** : `dumpPipe` lit desormais les indices depuis le shadow de l'index buffer (`idBase`), ligne `STATES ... indexShadow=true/false`, et `INDICES` etendu a `indexCount <= 300` (couvre le draw n=216).
+
 ## 0.19.40 (Phase 2.2 - FIX inventaire creatif : re-snapshot des buffers mappes a chaque bind)
 
 - **Resultat du dump 0.19.39** : `shadow=true` sur les draws GUI et les `QUADS` lus depuis le shadow sont les bons (36 quads, UV correctes) — mais la frame montre toujours 2 icones. Explication : le jeu obtient **une seule fois** la vue mappee (`mapBuffer`) puis **ecrit directement dedans** pour tous les lots suivants, sans rappeler `mapBuffer` → mon invalidation ne se declenchait qu'au 1er map → le **shadow de l'index buffer** restait fige sur son etat du 1er bind (~12 indices ecrits = 2 quads), les quads suivants lisant des indices nuls.

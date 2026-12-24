@@ -583,6 +583,21 @@ final class BlazePass implements RenderPass {
                     shadowed = true;
                 }
             }
+            java.nio.ByteBuffer idBase = lastIndex == null ? null : lastIndex.view;
+            boolean idxShadowed = false;
+            if (lastIndex != null) {
+                long[] sh = enc.vertexShadow(lastIndex.buffer);
+                java.nio.ByteBuffer sv = enc.vertexShadowView(lastIndex.buffer);
+                if (sh != null && sv != null) {
+                    java.nio.ByteBuffer dup = sv.duplicate();
+                    int off = (int) sh[1];
+                    int size = (int) Math.max(1L, Math.min(lastIndex.size(), dup.capacity() - off));
+                    dup.position(off);
+                    dup.limit(off + size);
+                    idBase = dup.slice();
+                    idxShadowed = true;
+                }
+            }
             StringBuilder sb = new StringBuilder("PIPEDUMP " + locSeq + " target=" + targetLabel
                     + " scissor " + scissorX + "," + scissorY + " " + scissorW + "x" + scissorH
                     + " pass " + width + "x" + height
@@ -600,11 +615,11 @@ final class BlazePass implements RenderPass {
             sb.append(System.lineSeparator()).append("   STATES depthTest=" + src.getDepthTestFunction()
                     + " writeDepth=" + src.isWriteDepth() + " wantsDepth=" + src.wantsDepthTexture()
                     + " blend=" + src.getBlendFunction().orElse(null) + " cull=" + src.isCull()
-                    + " shadow=" + shadowed);
+                    + " shadow=" + shadowed + " indexShadow=" + idxShadowed);
             sb.append(System.lineSeparator()).append("   GLOBALS " + fmt(globalsDump, 12)
                     + " attribs " + pipeline.source().getVertexFormat().getElements());
             if (lastIndex != null) {
-                java.nio.ByteBuffer id = lastIndex.view.duplicate();
+                java.nio.ByteBuffer id = idBase.duplicate();
                 id.order(java.nio.ByteOrder.nativeOrder());
                 java.nio.ByteBuffer vd = vdBase.duplicate();
                 vd.order(java.nio.ByteOrder.nativeOrder());
@@ -629,7 +644,7 @@ final class BlazePass implements RenderPass {
                 }
             }
             if (lastIndex != null) {
-                java.nio.ByteBuffer id = lastIndex.view.duplicate();
+                java.nio.ByteBuffer id = idBase.duplicate();
                 id.order(java.nio.ByteOrder.nativeOrder());
                 java.nio.ByteBuffer vd = vdBase.duplicate();
                 vd.order(java.nio.ByteOrder.nativeOrder());
@@ -660,8 +675,8 @@ final class BlazePass implements RenderPass {
                         minX, maxX, minY, maxY, minZ, maxZ, idxMax,
                         vd.capacity() / stride, outOfRange));
             }
-            if (lastIndex != null && indexCount <= 200) {
-                java.nio.ByteBuffer idl = lastIndex.view.duplicate();
+            if (lastIndex != null && indexCount <= 300) {
+                java.nio.ByteBuffer idl = idBase.duplicate();
                 idl.order(java.nio.ByteOrder.nativeOrder());
                 StringBuilder list = new StringBuilder();
                 for (int k = 0; k < indexCount; k++) {
