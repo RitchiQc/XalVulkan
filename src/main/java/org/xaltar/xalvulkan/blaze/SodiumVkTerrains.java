@@ -83,10 +83,23 @@ public final class SodiumVkTerrains {
     private static int indirectCursor;
     private static String vertexSource;
     private static final String[] fragmentSources = new String[3];
-    private static final boolean FLAT = System.getenv("XALVULKAN_SODIUM_FLAT") != null;
-    private static final boolean NOFOG = System.getenv("XALVULKAN_SODIUM_NOFOG") != null;
-    private static final boolean NOTEX = System.getenv("XALVULKAN_SODIUM_NOTEX") != null;
+    private static final boolean FLAT = debugFlag("xalvulkan.sodium.flat", "XALVULKAN_SODIUM_FLAT");
+    private static final boolean NOFOG = debugFlag("xalvulkan.sodium.nofog", "XALVULKAN_SODIUM_NOFOG");
+    private static final boolean NOTEX = debugFlag("xalvulkan.sodium.notex", "XALVULKAN_SODIUM_NOTEX");
     private static volatile boolean failed;
+
+    private static boolean debugFlag(String property, String env) {
+        String value = System.getProperty(property);
+        if (value == null) {
+            value = System.getenv(env);
+        }
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        return !(trimmed.equalsIgnoreCase("false") || trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("no") || trimmed.equals("0"));
+    }
 
     private SodiumVkTerrains() {
     }

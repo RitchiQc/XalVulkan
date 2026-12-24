@@ -64,7 +64,10 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Frames Vulkan en vol (pipelining CPU/GPU) : chaque slot a son CB, son fence, son pool et ses arenes. */
     static final int SLOTS = slots();
     private static int slots() {
-        String value = System.getenv("XALVULKAN_BLAZE_SLOTS");
+        String value = System.getProperty("xalvulkan.blaze.slots");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_BLAZE_SLOTS");
+        }
         if (value == null) {
             return 3;
         }

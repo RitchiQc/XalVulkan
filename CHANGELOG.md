@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.70 (options JVM pour les diagnostics perf)
+
+- `-Dxalvulkan.blaze.slots=2|3|4` (ou `XALVULKAN_BLAZE_SLOTS`) pour A/B le nombre de frames Vulkan en vol (defaut 3).
+- `-Dxalvulkan.sodium.flat=1`, `-Dxalvulkan.sodium.nofog=1`, `-Dxalvulkan.sodium.notex=1` (ou variables `XALVULKAN_SODIUM_*`) pour attribuer le cout GPU de la passe Sodium depuis les Arguments JVM du launcher.
+
+
 ## 0.19.69 (perf : 3 frames en vol, passe Sodium solid sans discard, brouillard precalcule, cache de binds)
 
 - **3 frames en vol par defaut** : `VkBlazeEncoder.SLOTS = 3` (`XALVULKAN_BLAZE_SLOTS` accepte 2 a 4 pour A/B), afin de masquer la latence GPU/presentation (`slotWaitUs`) ; `slots=` ajoute a `xal-perf.txt`. Cout memoire : +1 slot (~32 Mo d'arenes snapshot/staging).
