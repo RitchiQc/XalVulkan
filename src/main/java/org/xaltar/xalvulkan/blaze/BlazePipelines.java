@@ -57,6 +57,28 @@ final class BlazePipelines {
     }
 
     private static final Map<Long, Pipeline> CACHE = new HashMap<>();
+    private static final Map<Long, Object[]> NAMES = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<Long, String> LOCATIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Nom de binding par index (table reutilisee : evite une allocation par draw). */
+    static Object[] bindingNames(Pipeline pipeline) {
+        return NAMES.computeIfAbsent(pipeline.handle(), handle -> {
+            Object[] names = new Object[pipeline.descriptorTypes().size()];
+            for (Map.Entry<String, Integer> entry : pipeline.bindings().entrySet()) {
+                int binding = entry.getValue();
+                if (binding >= 0 && binding < names.length) {
+                    names[binding] = entry.getKey();
+                }
+            }
+            return names;
+        });
+    }
+
+    /** Localisation textuelle du RenderPipeline (cachee : getLocation().toString() allouait a chaque draw). */
+    static String location(Pipeline pipeline) {
+        return LOCATIONS.computeIfAbsent(pipeline.handle(),
+                handle -> String.valueOf(pipeline.source().getLocation()));
+    }
 
     static Pipeline pipeline(VulkanContext context, long renderPass, int colorFormat,
             int depthFormat, RenderPipeline source) {

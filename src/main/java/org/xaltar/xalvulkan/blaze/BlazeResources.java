@@ -10,6 +10,10 @@ import org.xaltar.xalvulkan.vk.VulkanContext;
 
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import static org.lwjgl.system.MemoryStack.stackPush;
 import static org.lwjgl.vulkan.VK10.*;
@@ -20,6 +24,64 @@ final class BlazeResources {
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private static int bufferCount;
 
+    /** Pool de buffers reutilisables (meme usage + meme taille) : evite vkCreateBuffer/vkAllocateMemory/vkFreeMemory par frame. */
+    private static final long POOL_MAX_BYTES = 256L * 1024 * 1024;
+    private static final java.util.concurrent.atomic.AtomicLong POOL_BYTES = new java.util.concurrent.atomic.AtomicLong();
+    private static final Map<Long, java.util.ArrayDeque<BlazeBuffer>> POOL = new HashMap<>();
+    private static final List<BlazeBuffer> RECYCLE_PENDING = new ArrayList<>();
+
+    private static long poolKey(int usage, long size) {
+        return (size << 8) ^ usage;
+    }
+
+    static BlazeBuffer takePooled(int usage, long size) {
+        long key = poolKey(usage, size);
+        synchronized (POOL) {
+            java.util.ArrayDeque<BlazeBuffer> deque = POOL.get(key);
+            if (deque == null || deque.isEmpty()) {
+                return null;
+            }
+            BlazeBuffer buffer = deque.pollFirst();
+            POOL_BYTES.addAndGet(-buffer.size());
+            buffer.revive();
+            return buffer;
+        }
+    }
+
+    /** Programme le retour au pool apres la fin de la frame (le GPU peut encore lire le buffer). */
+    static boolean recycleLater(BlazeBuffer buffer) {
+        if (buffer.size() <= 0L || buffer.size() > 4L * 1024 * 1024) {
+            return false;
+        }
+        synchronized (RECYCLE_PENDING) {
+            RECYCLE_PENDING.add(buffer);
+        }
+        return true;
+    }
+
+    /** Appele apres une attente GPU (cleanup) : libere ou recycle les buffers fermes. */
+    static void drainRecycle() {
+        List<BlazeBuffer> list;
+        synchronized (RECYCLE_PENDING) {
+            if (RECYCLE_PENDING.isEmpty()) {
+                return;
+            }
+            list = new ArrayList<>(RECYCLE_PENDING);
+            RECYCLE_PENDING.clear();
+        }
+        for (BlazeBuffer buffer : list) {
+            synchronized (POOL) {
+                if (POOL_BYTES.get() + buffer.size() > POOL_MAX_BYTES) {
+                    buffer.destroyNow();
+                    continue;
+                }
+                POOL.computeIfAbsent(poolKey(buffer.usage(), buffer.size()),
+                        key -> new java.util.ArrayDeque<>()).addFirst(buffer);
+                POOL_BYTES.addAndGet(buffer.size());
+            }
+        }
+    }
+
     private BlazeResources() {
     }
 
@@ -29,9 +91,45 @@ final class BlazeResources {
         }
     }
 
+    private static boolean memoryTypesLogged;
+
+    /**
+     * Type de memoire pour un usage donne. Priorite au type "hote" exact (HOST_VISIBLE|HOST_COHERENT sans
+     * DEVICE_LOCAL) comme VulkanMod : memoire systeme cachee ; sinon on tombe sur la BAR (write-combined),
+     * dont les lectures CPU sont tres lentes (snapshots d'uniformes ~1 µs).
+     */
     static int memoryType(VulkanContext context, int typeBits, int flags, MemoryStack stack) {
         VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.calloc(stack);
         vkGetPhysicalDeviceMemoryProperties(context.physical(), properties);
+        if (!memoryTypesLogged) {
+            memoryTypesLogged = true;
+            StringBuilder sb = new StringBuilder("Blaze3D Vulkan : types de memoire");
+            for (int index = 0; index < properties.memoryTypeCount(); index++) {
+                sb.append(" #").append(index).append("=0x")
+                        .append(Integer.toHexString(properties.memoryTypes(index).propertyFlags()))
+                        .append("(heap ").append(properties.memoryTypes(index).heapIndex()).append(')');
+            }
+            LOG.info(sb.toString());
+            VkBlazeEncoder.Prof.memInfo = sb.substring("Blaze3D Vulkan : types de memoire".length()).trim();
+        }
+        // 1) priorite au type hote COHERENT **et CACHE** (HOST_CACHED) : sur ce GPU le type coherent simple
+        //    (#1=0x6) est non cache -> lectures/ecritures CPU tres lentes (snapshots d'uniformes ~1 µs).
+        for (int index = 0; index < properties.memoryTypeCount(); index++) {
+            int propertyFlags = properties.memoryTypes(index).propertyFlags();
+            if ((typeBits & (1 << index)) != 0
+                    && (propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                            | VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
+                            == (flags | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
+                return index;
+            }
+        }
+        for (int index = 0; index < properties.memoryTypeCount(); index++) {
+            if ((typeBits & (1 << index)) != 0
+                    && (properties.memoryTypes(index).propertyFlags()
+                            & ~VK_MEMORY_PROPERTY_HOST_CACHED_BIT) == flags) {
+                return index;
+            }
+        }
         for (int index = 0; index < properties.memoryTypeCount(); index++) {
             if ((typeBits & (1 << index)) != 0
                     && (properties.memoryTypes(index).propertyFlags() & flags) == flags) {
@@ -46,10 +144,22 @@ final class BlazeResources {
         final long buffer;
         final long memory;
         final ByteBuffer view;
+        private ByteBuffer copyView;
         private boolean closed;
+
+        /** Vue reutilisable pour les copies (thread de rendu uniquement) : evite un duplicate() par copie. */
+        ByteBuffer copyView() {
+            ByteBuffer value = copyView;
+            if (value == null) {
+                value = view.duplicate();
+                copyView = value;
+            }
+            return value;
+        }
 
         BlazeBuffer(VulkanContext context, int usage, long size, ByteBuffer upload) {
             super(usage, size);
+            VkBlazeEncoder.Prof.bufCreated++;
             int index = ++bufferCount;
             Blaze.step("buffer #" + index + " " + size + " octets usage " + usage);
             if (index <= 40 || index % 100 == 0) {
@@ -92,6 +202,21 @@ final class BlazeResources {
             return closed;
         }
 
+        void revive() {
+            closed = false;
+        }
+
+        void destroyNow() {
+            VulkanContext context = Blaze.context();
+            if (context == null) {
+                return;
+            }
+            Blaze.forgetBuffer(buffer);
+            vkUnmapMemory(context.device(), memory);
+            vkDestroyBuffer(context.device(), buffer, null);
+            vkFreeMemory(context.device(), memory, null);
+        }
+
         @Override
         public void close() {
             if (closed) {
@@ -102,18 +227,17 @@ final class BlazeResources {
             if (context == null) {
                 return;
             }
-            Blaze.destroyLater(() -> {
-                Blaze.forgetBuffer(buffer);
-                vkUnmapMemory(context.device(), memory);
-                vkDestroyBuffer(context.device(), buffer, null);
-                vkFreeMemory(context.device(), memory, null);
-            });
+            if (recycleLater(this)) {
+                return;
+            }
+            Blaze.destroyLater(this::destroyNow);
         }
     }
 
     /**
      * Jeton de "travail GPU termine" pour le jeu (recyclage des ring buffers DynamicUniforms).
-     * Nos soumissions attendent deja leur fin : on repond donc vrai apres un vkDeviceWaitIdle.
+     * Comme VulkanMod, reponse immediate : nos copies (snapshots d'uniformes, arene de staging) sont
+     * faites a l'enregistrement, donc le jeu peut reutiliser son buffer sans attendre le GPU.
      */
     static final class BlazeFence implements GpuFence {
         BlazeFence(VulkanContext context) {
@@ -125,14 +249,7 @@ final class BlazeResources {
 
         @Override
         public boolean awaitCompletion(long timeoutNanos) {
-            VkBlazeEncoder encoder = Blaze.encoder();
-            if (encoder != null) {
-                encoder.submitIfIdle();
-            }
-            VulkanContext context = Blaze.context();
-            if (context != null) {
-                context.waitIdle();
-            }
+            VkBlazeEncoder.Prof.fenceN++;
             return true;
         }
     }

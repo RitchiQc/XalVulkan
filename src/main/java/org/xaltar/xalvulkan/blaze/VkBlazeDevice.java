@@ -121,6 +121,10 @@ final class VkBlazeDevice implements GpuDevice {
 
     @Override
     public GpuBuffer createBuffer(Supplier<String> label, int usage, long size) {
+        BlazeResources.BlazeBuffer pooled = BlazeResources.takePooled(usage, size);
+        if (pooled != null) {
+            return pooled;
+        }
         return new BlazeResources.BlazeBuffer(context, usage, size, null);
     }
 

@@ -139,6 +139,13 @@ final class BlazePass implements RenderPass {
 
     @Override
     public void bindTexture(String name, GpuTextureView texture, GpuSampler sampler) {
+        long pT = System.nanoTime();
+        bindTexture0(name, texture, sampler);
+        VkBlazeEncoder.Prof.bindNs += System.nanoTime() - pT;
+        VkBlazeEncoder.Prof.bindN++;
+    }
+
+    private void bindTexture0(String name, GpuTextureView texture, GpuSampler sampler) {
         if (!usable()) {
             return;
         }
@@ -187,6 +194,13 @@ final class BlazePass implements RenderPass {
 
     @Override
     public void setUniform(String name, GpuBufferSlice slice) {
+        long pT = System.nanoTime();
+        setUniform0(name, slice);
+        VkBlazeEncoder.Prof.setUniNs += System.nanoTime() - pT;
+        VkBlazeEncoder.Prof.setUniN++;
+    }
+
+    private void setUniform0(String name, GpuBufferSlice slice) {
         if (!usable()) {
             return;
         }
@@ -194,23 +208,37 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("uniform etranger au backend Vulkan"));
             return;
         }
+        long[] slot = uniforms.get(name);
+        if (slot == null) {
+            slot = new long[3];
+            uniforms.put(name, slot);
+        }
         if (pipeline != null && pipeline.texelBinding(name) >= 0) {
-            uniforms.put(name, new long[] {buffer.buffer, slice.offset(), slice.length()});
+            slot[0] = buffer.buffer;
+            slot[1] = slice.offset();
+            slot[2] = slice.length();
+        } else if (enc.cpuWritten(buffer.buffer)) {
+            enc.snapshotUniformInto(buffer, slice.offset(), slice.length(), slot);
         } else {
-            uniforms.put(name, enc.snapshotUniform(buffer, slice.offset(), slice.length()));
+            // ecrit via l'arene de staging (copie GPU ordonnee dans le CB) ou inchange : liaison directe, zero copie
+            slot[0] = buffer.buffer;
+            slot[1] = slice.offset();
+            slot[2] = slice.length();
         }
-        if (name.equals("Projection")) {
-            projDump = readFloats(buffer, slice.offset(), slice.length(), 20);
-        } else if (name.equals("DynamicTransforms")) {
-            dynDump = readFloats(buffer, slice.offset(), slice.length(), 40);
-        } else if (name.equals("Fog")) {
-            fogDump = readFloats(buffer, slice.offset(), slice.length(), 12);
-        } else if (name.equals("Lighting")) {
-            lightDump = readFloats(buffer, slice.offset(), slice.length(), 8);
-        } else if (name.equals("Globals")) {
-            globalsDump = readFloats(buffer, slice.offset(), slice.length(), 12);
+        if (DUMP_ON) {
+            if (name.equals("Projection")) {
+                projDump = readFloats(buffer, slice.offset(), slice.length(), 20);
+            } else if (name.equals("DynamicTransforms")) {
+                dynDump = readFloats(buffer, slice.offset(), slice.length(), 40);
+            } else if (name.equals("Fog")) {
+                fogDump = readFloats(buffer, slice.offset(), slice.length(), 12);
+            } else if (name.equals("Lighting")) {
+                lightDump = readFloats(buffer, slice.offset(), slice.length(), 8);
+            } else if (name.equals("Globals")) {
+                globalsDump = readFloats(buffer, slice.offset(), slice.length(), 12);
+            }
+            dumpUbo(name, buffer, slice.offset(), slice.length());
         }
-        dumpUbo(name, buffer, slice.offset(), slice.length());
         dirty = true;
     }
 
@@ -221,6 +249,9 @@ final class BlazePass implements RenderPass {
     private float[] globalsDump;
     private static final String PIPE_DUMP = System.getenv("XALVULKAN_BLAZE_DUMPPIPE");
     private static final boolean NO_LINES = System.getenv("XALVULKAN_BLAZE_NOLINES") != null;
+    /** Dumps/verifications couteuses (lecture des uniformes, locSeq) : uniquement si un diagnostic est demande. */
+    private static final boolean DUMP_ON = PIPE_DUMP != null || QUAD_TRACE || Blaze.traceEnabled();
+    private static final boolean DETAIL = DUMP_ON || NO_LINES;
     private int pipeDumpCount;
 
     private static float[] readFloats(BlazeResources.BlazeBuffer buffer, long offset, long length, int count) {
@@ -312,6 +343,13 @@ final class BlazePass implements RenderPass {
 
     @Override
     public void setVertexBuffer(int slot, GpuBuffer buffer) {
+        long pT = System.nanoTime();
+        setVertexBuffer0(slot, buffer);
+        VkBlazeEncoder.Prof.vbindNs += System.nanoTime() - pT;
+        VkBlazeEncoder.Prof.vbindN++;
+    }
+
+    private void setVertexBuffer0(int slot, GpuBuffer buffer) {
         if (!usable()) {
             return;
         }
@@ -324,10 +362,6 @@ final class BlazePass implements RenderPass {
             enc.shadowNow(blaze);
         }
         long[] shadow = enc.vertexShadow(blaze.buffer);
-        if (shadow == null && blaze.size() <= 16384) {
-            enc.shadowNow(blaze);
-            shadow = enc.vertexShadow(blaze.buffer);
-        }
         try (MemoryStack stack = stackPush()) {
             if (shadow != null) {
                 vkCmdBindVertexBuffers(cmd, slot, stack.longs(shadow[0]), stack.longs(shadow[1]));
@@ -350,6 +384,13 @@ final class BlazePass implements RenderPass {
 
     @Override
     public void setIndexBuffer(GpuBuffer buffer, VertexFormat.IndexType type) {
+        long pT = System.nanoTime();
+        setIndexBuffer0(buffer, type);
+        VkBlazeEncoder.Prof.vbindNs += System.nanoTime() - pT;
+        VkBlazeEncoder.Prof.vbindN++;
+    }
+
+    private void setIndexBuffer0(GpuBuffer buffer, VertexFormat.IndexType type) {
         if (!usable()) {
             return;
         }
@@ -361,10 +402,6 @@ final class BlazePass implements RenderPass {
             enc.shadowNow(blaze);
         }
         long[] shadow = enc.vertexShadow(blaze.buffer);
-        if (shadow == null && blaze.size() <= 16384) {
-            enc.shadowNow(blaze);
-            shadow = enc.vertexShadow(blaze.buffer);
-        }
         if (shadow != null) {
             vkCmdBindIndexBuffer(cmd, shadow[0], shadow[1], BlazeState.indexType(type.bytes));
         } else {
@@ -377,13 +414,16 @@ final class BlazePass implements RenderPass {
         }
     }
 
+    private final long[] setArray = new long[1];
+    private static final boolean NO_RESET_SETS = System.getenv("XALVULKAN_BLAZE_NORESETSETS") != null;
+    private static final boolean NO_DESC_SET = System.getenv("XALVULKAN_BLAZE_NODESCSET") != null;
     private boolean flush() {
         if (pipeline == null) {
             return false;
         }
         try {
             if (dirty) {
-                if (System.getenv("XALVULKAN_BLAZE_NORESETSETS") == null) {
+                if (!NO_RESET_SETS) {
                     set = enc.cachedSet(pipeline, views, samplers, uniforms);
                 } else {
                     enc.updateDescriptors(pipeline, set, views, samplers, uniforms);
@@ -392,11 +432,12 @@ final class BlazePass implements RenderPass {
                 bound = false;
             }
             if (!bound) {
-                if (System.getenv("XALVULKAN_BLAZE_NODESCSET") == null) {
+                if (!NO_DESC_SET) {
                     int[] dyn = enc.dynamicOffsets(pipeline, uniforms);
                     VkBlazeEncoder.perfBinds++;
+                    setArray[0] = set;
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0,
-                            new long[] {set}, dyn);
+                            setArray, dyn);
                 }
                 bound = true;
             }
@@ -409,14 +450,23 @@ final class BlazePass implements RenderPass {
 
     @Override
     public void drawIndexed(int baseVertex, int firstIndex, int indexCount, int instanceCount) { VkBlazeEncoder.perfDraws++;
+        long pT = System.nanoTime();
+        drawIndexed0(baseVertex, firstIndex, indexCount, instanceCount);
+        VkBlazeEncoder.Prof.drawNs += System.nanoTime() - pT;
+        VkBlazeEncoder.Prof.drawN++;
+    }
+
+    private void drawIndexed0(int baseVertex, int firstIndex, int indexCount, int instanceCount) {
         if (!usable()) {
             return;
         }
         if (!flush() || NO_DRAW) {
             return;
         }
-        Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
-        String locSeq = String.valueOf(pipeline.source().getLocation());
+        if (Blaze.traceEnabled()) {
+            Blaze.trace("drawIndexed " + indexCount + " instances " + instanceCount);
+        }
+        String locSeq = DETAIL ? BlazePipelines.location(pipeline) : "";
         if (Blaze.traceEnabled() && locSeq.contains("gui_textured")) {
             String key = String.valueOf(viewLabels.get("Sampler0"));
             if (guiSpriteLabels.add(key) && guiSpriteLabels.size() <= 16) {
@@ -443,7 +493,7 @@ final class BlazePass implements RenderPass {
                 }
             }
         }
-        if (locSeq.contains("gui_textured")) {
+        if (QUAD_TRACE && locSeq.contains("gui_textured")) {
             menuSeqOn = true;
         }
         if (QUAD_TRACE && lastVertex != null && lastIndex != null
@@ -729,6 +779,13 @@ final class BlazePass implements RenderPass {
 
     @Override
     public void draw(int firstVertex, int vertexCount) {
+        long pT = System.nanoTime();
+        draw0(firstVertex, vertexCount);
+        VkBlazeEncoder.Prof.drawNs += System.nanoTime() - pT;
+        VkBlazeEncoder.Prof.drawN++;
+    }
+
+    private void draw0(int firstVertex, int vertexCount) {
         if (!usable()) {
             return;
         }
@@ -764,6 +821,14 @@ final class BlazePass implements RenderPass {
 
     @Override
     public <T> void drawMultipleIndexed(Collection<Draw<T>> draws, GpuBuffer indexBuffer,
+            VertexFormat.IndexType indexType, Collection<String> dynamicUniforms, T extra) {
+        long pT = System.nanoTime();
+        drawMultipleIndexed0(draws, indexBuffer, indexType, dynamicUniforms, extra);
+        VkBlazeEncoder.Prof.drawNs += System.nanoTime() - pT;
+        VkBlazeEncoder.Prof.drawN++;
+    }
+
+    private <T> void drawMultipleIndexed0(Collection<Draw<T>> draws, GpuBuffer indexBuffer,
             VertexFormat.IndexType indexType, Collection<String> dynamicUniforms, T extra) {
         if (!usable()) {
             return;

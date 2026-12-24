@@ -106,6 +106,7 @@ final class BlazePresenter implements AutoCloseable {
             return;
         }
         int index;
+        long pAcquire = System.nanoTime();
         try (MemoryStack stack = stackPush()) {
             IntBuffer out = stack.mallocInt(1);
             int result = vkAcquireNextImageKHR(vk, swapchain.handle(), ~0L, swapchain.imageAvailable(),
@@ -121,6 +122,7 @@ final class BlazePresenter implements AutoCloseable {
             }
             index = out.get(0);
         }
+        VkBlazeEncoder.Prof.acquireNs += System.nanoTime() - pAcquire;
         long image = swapchain.images()[index];
         int format = swapchain.format();
         int width = swapchain.width();
@@ -204,26 +206,35 @@ final class BlazePresenter implements AutoCloseable {
                     .pWaitSemaphores(wait).pWaitDstStageMask(stages)
                     .pCommandBuffers(buffers).pSignalSemaphores(signal);
             Blaze.trace("present soumission");
+            long pSubmit = System.nanoTime();
             int presentSubmit = vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence());
+            VkBlazeEncoder.Prof.submitNs += System.nanoTime() - pSubmit;
+            VkBlazeEncoder.Prof.submitCount++;
             if (presentSubmit != VK_SUCCESS) {
                 enc.dumpRing("present vkQueueSubmit resultat " + presentSubmit);
                 BlazeResources.check(presentSubmit, "vkQueueSubmit (blaze present)");
             }
+            long pWait = System.nanoTime();
             BlazeResources.check(vkWaitForFences(vk, swapchain.fence(), true, ~0L),
                     "vkWaitForFences (blaze present)");
+            VkBlazeEncoder.Prof.waitFenceNs += System.nanoTime() - pWait;
             BlazeResources.check(vkResetFences(vk, swapchain.fence()), "vkResetFences (blaze)");
             enc.endFrame();
             VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR).pWaitSemaphores(signal).swapchainCount(1)
                     .pSwapchains(stack.longs(swapchain.handle())).pImageIndices(stack.ints(index));
+            long pKhr = System.nanoTime();
             int result = vkQueuePresentKHR(context.graphicsQueue(), presentInfo);
+            VkBlazeEncoder.Prof.khrNs += System.nanoTime() - pKhr;
             if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
                 swapchainOutOfDate = true;
             } else if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + result + ")");
             }
         }
+        long pRel = System.nanoTime();
         enc.releaseFrameResources();
+        VkBlazeEncoder.Prof.releaseNs += System.nanoTime() - pRel;
         if (swapchainOutOfDate) {
             swapchainOutOfDate = false;
             rebuildForCurrentSize();

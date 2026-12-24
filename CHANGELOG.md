@@ -1,4 +1,21 @@
 # Changelog
+## 0.19.53 (perf : memoire hote CACHEE, pooling des buffers, uploads textures en arene, plus d'attentes par ressource)
+
+- **Memoire hote CACHEE** : `BlazeResources.memoryType` prend d'abord un type `HOST_VISIBLE|HOST_COHERENT|HOST_CACHED` (0xE) au lieu du type coherent simple (0x6, non cache) -> lectures/ecritures CPU des buffers ~10x plus rapides (snapshot d'uniforme 1,0 µs -> ~0,3 µs, shadow 25 µs -> 1 µs). Le `PIPEDUMP`/`xal-perf.txt` liste les types de memoire (`mem=`).
+- **Pool de buffers** (`BlazeResources.POOL`) : un buffer ferme est recycle par (usage, taille) apres la frame (jamais detruit/realloue a chaque image) -> `vkCreateBuffer`/`vkAllocateMemory`/`vkMapMemory`/`vkFreeMemory` supprimes en regime etabli (monde : ~56 creations/destructions par frame -> 0).
+- **`destroyOrDefer` sans attente** : plus de `vkQueueWaitIdle` + `cleanup()` par ressource detruite ; tout est differe au `cleanup()` de fin de frame (apres attente GPU). `drainRecycle()` y remet les buffers au pool.
+- **Uploads de textures par arene de staging** : `uploadLocked` reserve un offset dans l'arene de staging de la frame (16 Mo) et enregistre `vkCmdCopyBufferToImage` -> plus de buffer dedie alloue libere a chaque upload, plus de `submitAndWait` par upload (le `graveyard` reste vide donc pas de soumission forcee). Repli ancien chemin si l'arene est pleine ou si une render pass est ouverte.
+- **Bind d'uniformes direct** : si le buffer d'uniforme n'a pas ete ecrit par CPU depuis la frame precedente (`cpuWritten`), on lie le buffer du jeu avec son offset (zero copie) ; sinon snapshot comme avant.
+- **Divers CPU** : `BlazeFence.awaitCompletion` repond immediatement (comme VulkanMod) au lieu de `submitIfIdle` + `vkDeviceWaitIdle` (~250 µs x 7 par frame) ; cache des noms de bindings et des localisations de pipeline (`BlazePipelines.bindingNames/location`) ; `dynamicOffsets` sur tableau reutilise ; reads des uniformes pour les dumps uniquement si diagnostic ; `PIPEDUMP`/`QUAD_TRACE` gardes par `DETAIL`.
+- **Profilage** : `xal-perf.txt` (par section, toutes les 200 frames) + echantillonneur de pile `XALVULKAN_BLAZE_SAMPLES=1` -> `xal-samples.txt`.
+- **Mesure** : monde (896 draws, 17 passes) 11,7 ms -> **3 ms** par frame (~85 -> ~330 fps).
+
+## 0.19.52 (perf : writeToBuffer en staging GPU (approche VulkanMod) + profilage par section)
+
+- **`writeToBuffer` facon VulkanMod** : les octets sont copies dans une arene de staging (16 Mo, memoire hote) puis **`vkCmdCopyBuffer` + barriere** sont enregistres dans le command buffer de la frame. L'ordre copie/draw est garanti par le GPU -> **plus de copie CPU dans le buffer cible ni de shadow (`snapshotBuffer`) pour ces ecritures** (le buffer est lie directement). Repli automatique sur l'ancien chemin (copie CPU + shadow) si un render pass est ouvert, si l'arene est pleine ou si l'offset/taille n'est pas multiple de 4.
+- **Profilage leger** : temps cumules par section (shadow, snapshot uniforme, set de descripteurs, offsets dynamiques, bind texture/uniformes/vertex, draw, writeToBuffer + nb de copies staging, submit, waitIdle, cleanup, acquire, waitFence, presentKHR, release) -> `%TEMP%\xal-perf.txt` toutes les 200 frames (moyennes par frame en µs), remis a zero ensuite.
+- Le log FPS 200 frames indique aussi `perfFrames`.
+
 ## 0.19.51 (FIX pool : type UNIFORM_BUFFER_DYNAMIC + trace xal-fail.txt)
 
 - **Fix du crash 0.19.50** : `vkAllocateDescriptorSets` echouait (`VK_ERROR_OUT_OF_POOL_MEMORY`) parce que le `VkDescriptorPool` ne declarait pas `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC` (ajoute, 393216 entrees).
