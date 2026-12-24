@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.56 (FIX compat Iris : AssertionError "Why." de GpuTexture.iris$getGlId lors du chargement des textures)
+
+- **Cause reelle du crash du pack (XalVulkan + XalOptimizer + Iris + ...)** revelee par les mixins 0.19.55 : `java.lang.AssertionError: Why.` dans `com.mojang.blaze3d.textures.GpuTexture.iris$getGlId` appele par le mixin Iris `MixinAbstractTexture.afterGenerateId` (`TextureTracker.trackTexture`). Le mixin Iris `MixinGpuTexture2` sur la classe de base `GpuTexture` jette cette erreur pour toute texture qui n'est pas une `GlTexture` ; seule `GlTexture` (mixin `MixinGpuTexture`) fournit une vraie implementation.
+- **Correctif** : `BlazeTextures.BlazeTexture` implemente desormais `public int iris$getGlId()` (id factice stable derive de l'image) et `public void iris$markMipmapNonLinear()` (no-op) -> les surcharges JVM remplacent l'implementation de base d'Iris, `TextureTracker` peut enregistrer nos textures et le chargement continue. Les shaders Iris restent sur OpenGL en mode `auto` (un shaderpack actif = pas de backend Vulkan).
+- Consequence : les crash-reports redeviennent lisibles (mixins 0.19.55) et le jeu n'est plus arrete au chargement par Iris.
 ## 0.19.55 (FIX diagnostic : l'exception d'origine etait masquee par une NPE du generateur de crash vanilla)
 
 - **Cause de l'arret silencieux identifiee** (grace aux diagnostics 0.19.54) : apres `vue minecraft:missing/0 mip 0+1`, une exception est levee ; Minecraft tente d'ecrire son rapport de crash et **plante a son tour** dans `CrashReportCategory.validateStackTrace` (`StackTraceElement.getFileName()` vaut `null` pour une frame issue d'une classe sans attribut `SourceFile` -> `NullPointerException: Cannot invoke "String.equals(Object)"`). Cette NPE masque l'erreur reelle : aucun `crash-*.txt`, aucun `hs_err`, et le JVM s'arrete proprement (hooks executes).

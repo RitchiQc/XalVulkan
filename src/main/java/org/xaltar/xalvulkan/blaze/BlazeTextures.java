@@ -99,6 +99,20 @@ final class BlazeTextures {
             }
         }
 
+        /**
+         * Compat Iris : son mixin sur GpuTexture (MixinGpuTexture2) jette AssertionError("Why.") pour toute
+         * texture qui n'est pas une GlTexture, et son mixin AbstractTexture appelle iris$getGlId() pour
+         * enregistrer chaque texture dans son TextureTracker (PBR/shaders). Notre image n'est pas GL : on
+         * renvoie un id factice stable derive de l'image (les shaders Iris restent sur OpenGL en mode auto).
+         */
+        public int iris$getGlId() {
+            return (int) (image & 0x7FFFFFFFL) | 1;
+        }
+
+        /** Compat Iris : no-op (l'implementation de base jette aussi). */
+        public void iris$markMipmapNonLinear() {
+        }
+
         @Override
         public boolean isClosed() {
             return closed;
