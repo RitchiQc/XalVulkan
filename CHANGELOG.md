@@ -1,4 +1,10 @@
 # Changelog
+## 0.19.50 (perf : UBO en dynamic offsets + cache de descriptor sets par frame)
+
+- **Mesure 0.19.49** (ecran titre, ~156 draws/frame) : `sets=31221` et `updDesc=31221` par 200 frames → **1 set alloue + 1 reecriture complete des descripteurs par draw**, plus `binds=31221`.
+- **Optimisation** : les UBO sont declares en `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC` (les unites sont deja copiees dans l'arene des snapshots) → l'offset est passe au `vkCmdBindDescriptorSets`. Le set est mis en cache dans la frame par etat (pipeline + vues/samplers des textures + texels + tailles des UBO) ; deux draws qui ne different que par les offsets d'uniformes (cas du monde entier par ex.) reutilisent **le meme set**. Le cache est vide a chaque frame (le pool de descripteurs est reset).
+- `dynamicOffsets()` construit le tableau d'offsets (int[], ordre croissant des bindings) ; `BlazePass.flush()` utilise `cachedSet` + bind avec offsets.
+
 ## 0.19.49 (mesure perf : compteurs draws/sets/updateDesc/snapshots/submits/binds)
 
 - **Bugs inventaire resolus** (clear de region 0.19.48) : « cr » et scroll Search Items affichent toutes les icones.

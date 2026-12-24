@@ -168,8 +168,83 @@ final class VkBlazeEncoder implements CommandEncoder {
             passesThisFrame = 0;
             BlazeResources.check(vkResetDescriptorPool(vk, descriptorPool, 0), "vkResetDescriptorPool (blaze)");
             descriptorSets.clear();
+            setCache.clear();
         }
         return cmd;
+    }
+
+    private final Map<String, Long> setCache = new HashMap<>();
+
+    /**
+     * Set de descripteurs par etat (pipeline + textures/samplers + texels + tailles des UBO) : les UBO sont en
+     * UNIFORM_BUFFER_DYNAMIC (offset dans l'arene passe au bind), donc deux draws qui ne different que par les
+     * offsets des uniformes reutilisent le meme set. Cache vide a chaque frame (le pool de descripteurs est reset).
+     */
+    long cachedSet(BlazePipelines.Pipeline pipeline, Map<String, Long> views, Map<String, Long> samplers,
+            Map<String, long[]> uniformValues) {
+        Object[] names = bindingNames(pipeline);
+        List<Integer> types = pipeline.descriptorTypes();
+        StringBuilder key = new StringBuilder(128);
+        key.append(pipeline.handle()).append('|');
+        for (int b = 0; b < types.size(); b++) {
+            int type = types.get(b);
+            String name = names[b] == null ? "" : (String) names[b];
+            if (type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                Long v = views.get(name);
+                Long s = samplers.get(name);
+                key.append('t').append(v == null ? 0L : v).append(',').append(s == null ? 0L : s).append(';');
+            } else if (type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) {
+                long[] u = uniformValues.get(name);
+                key.append('x').append(u == null ? -1L : u[0]).append(',').append(u == null ? -1L : u[1]).append(';');
+            } else {
+                long[] u = uniformValues.get(name);
+                key.append('u').append(u == null ? -1L : u[2]).append(';');
+            }
+        }
+        String k = key.toString();
+        Long existing = setCache.get(k);
+        if (existing != null) {
+            return existing;
+        }
+        long set = freshDescriptorSet(pipeline);
+        updateDescriptors(pipeline, set, views, samplers, uniformValues);
+        setCache.put(k, set);
+        return set;
+    }
+
+    private static Object[] bindingNames(BlazePipelines.Pipeline pipeline) {
+        Object[] names = new Object[pipeline.descriptorTypes().size()];
+        for (Map.Entry<String, Integer> entry : pipeline.bindings().entrySet()) {
+            int b = entry.getValue();
+            if (b >= 0 && b < names.length) {
+                names[b] = entry.getKey();
+            }
+        }
+        return names;
+    }
+
+    /** Offsets dynamiques (UBO dans l'arene) dans l'ordre croissant des bindings. */
+    int[] dynamicOffsets(BlazePipelines.Pipeline pipeline, Map<String, long[]> uniformValues) {
+        List<Integer> types = pipeline.descriptorTypes();
+        int count = 0;
+        for (int b = 0; b < types.size(); b++) {
+            if (types.get(b) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+                count++;
+            }
+        }
+        if (count == 0) {
+            return new int[0];
+        }
+        Object[] names = bindingNames(pipeline);
+        int[] offsets = new int[count];
+        int k = 0;
+        for (int b = 0; b < types.size(); b++) {
+            if (types.get(b) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+                long[] u = names[b] == null ? null : uniformValues.get(names[b]);
+                offsets[k++] = u == null ? 0 : (int) u[1];
+            }
+        }
+        return offsets;
     }
 
     /** Copie immediate des octets d'un slice d'uniform dans un buffer interne : le ring DynamicUniforms du jeu peut reecrire le source avant l'execution du draw. */
@@ -506,7 +581,8 @@ final class VkBlazeEncoder implements CommandEncoder {
         for (int descriptorType : pipeline.descriptorTypes()) {
             if (descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
                 imageSlots++;
-            } else if (descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+            } else if (descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                    || descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
                 uniformSlots++;
             }
         }
@@ -555,9 +631,11 @@ final class VkBlazeEncoder implements CommandEncoder {
                     if (u == null) {
                         u = dummyUniformSlice();
                     }
-                    buffers.get(bi).buffer(u[0]).offset(u[1]).range(Math.max(16L, u[2]));
+                    int uboType = pipeline.descriptorTypes().get(b);
+                    boolean dyn = uboType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+                    buffers.get(bi).buffer(u[0]).offset(dyn ? 0L : u[1]).range(Math.max(16L, u[2]));
                     writes.get(slot).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(set).dstBinding(b)
-                            .descriptorCount(1).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                            .descriptorCount(1).descriptorType(uboType)
                             .pBufferInfo(buffers.position(bi));
                     bi++;
                 }

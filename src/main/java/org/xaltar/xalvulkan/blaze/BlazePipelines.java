@@ -79,7 +79,7 @@ final class BlazePipelines {
             bindings.put(uniform.name(), index++);
             uniformTypes.add(uniform.type());
             descriptorTypes.add(uniform.type() == UniformType.TEXEL_BUFFER
-                    ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+                    ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
         }
         String vertexSource = BlazeShaders.source(source.getVertexShader(), true);
         String fragmentSource = BlazeShaders.source(source.getFragmentShader(), false);
@@ -87,7 +87,7 @@ final class BlazePipelines {
             if (!bindings.containsKey(block)) {
                 bindings.put(block, index++);
                 uniformTypes.add(UniformType.UNIFORM_BUFFER);
-                descriptorTypes.add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+                descriptorTypes.add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
             }
         }
         for (String[] sampler : BlazeShaders.uniformSamplers(vertexSource + "\n" + fragmentSource)) {

@@ -384,19 +384,19 @@ final class BlazePass implements RenderPass {
         try {
             if (dirty) {
                 if (System.getenv("XALVULKAN_BLAZE_NORESETSETS") == null) {
-                    set = enc.freshDescriptorSet(pipeline);
+                    set = enc.cachedSet(pipeline, views, samplers, uniforms);
+                } else {
+                    enc.updateDescriptors(pipeline, set, views, samplers, uniforms);
                 }
-                enc.updateDescriptors(pipeline, set, views, samplers, uniforms);
                 dirty = false;
                 bound = false;
             }
             if (!bound) {
                 if (System.getenv("XALVULKAN_BLAZE_NODESCSET") == null) {
-                    try (MemoryStack stack = stackPush()) {
-                        VkBlazeEncoder.perfBinds++;
-                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0,
-                                stack.longs(set), null);
-                    }
+                    int[] dyn = enc.dynamicOffsets(pipeline, uniforms);
+                    VkBlazeEncoder.perfBinds++;
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0,
+                            new long[] {set}, dyn);
                 }
                 bound = true;
             }
