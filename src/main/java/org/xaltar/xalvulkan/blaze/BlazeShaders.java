@@ -189,6 +189,27 @@ final class BlazeShaders {
     }
 
     /** Ajoute une location aux entrees/sorties d'etape non qualifiees (exigence SPIR-V). */
+    private static final Pattern PATCHED_OUT = Pattern.compile(
+            "(?m)^[ \\t]*layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+\\w+\\s+(\\w+)\\s*;");
+
+    /**
+     * Locations des sorties du vertex APRES patch et defines (les branches #ifdef comptent comme dans
+     * le shader patche), pour que le fragment retrouve chaque sortie par son nom.
+     */
+    static Map<String, Integer> patchedOutputLocations(String glsl, Map<String, Integer> bindings,
+            Map<String, Integer> locations, String defines) {
+        String patched = patch(glsl, true, bindings, locations);
+        if (defines != null && !defines.isEmpty()) {
+            patched = injectDefines(patched, defines);
+        }
+        Map<String, Integer> map = new java.util.LinkedHashMap<>();
+        Matcher matcher = PATCHED_OUT.matcher(patched);
+        while (matcher.find()) {
+            map.putIfAbsent(matcher.group(2), Integer.parseInt(matcher.group(1)));
+        }
+        return map;
+    }
+
     /** Locations des sorties d'un shader de sommets (ordre de declaration), pour le fragment. */
     static Map<String, Integer> outputLocations(String vertexSource) {
         Map<String, Integer> map = new java.util.LinkedHashMap<>();
@@ -216,7 +237,11 @@ final class BlazeShaders {
             int location;
             if ("in".equals(dir)) {
                 Integer named = namedInputs == null ? null : namedInputs.get(name);
-                location = named != null ? named : inputs++;
+                if (named != null) {
+                    location = named;
+                } else {
+                    location = namedInputs != null ? 64 + inputs++ : inputs++;
+                }
             } else {
                 location = outputs++;
             }

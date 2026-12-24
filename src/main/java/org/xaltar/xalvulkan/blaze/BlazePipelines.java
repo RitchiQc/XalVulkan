@@ -138,7 +138,8 @@ final class BlazePipelines {
             LOG.info("Blaze3D Vulkan : pipeline vertex SPIR-V ok (" + vertex.length + " octets)");
         }
         byte[] fragment = BlazeShaders.compile(label + ":f", false, fragmentSource, bindings,
-                BlazeShaders.outputLocations(vertexSource), defines);
+                BlazeShaders.patchedOutputLocations(vertexSource, bindings, vertexLocations(source), defines),
+                defines);
         if (trace) {
             LOG.info("Blaze3D Vulkan : pipeline fragment SPIR-V ok (" + fragment.length + " octets)");
         }
@@ -237,12 +238,13 @@ final class BlazePipelines {
                 var multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
                         .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
+                boolean depthTest = !NO_DEPTH && source.wantsDepthTexture()
+                        && source.getDepthTestFunction()
+                        != com.mojang.blaze3d.platform.DepthTestFunction.NO_DEPTH_TEST;
                 var depth = VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
-                        .depthTestEnable(!NO_DEPTH && source.wantsDepthTexture()
-                                && source.getDepthTestFunction()
-                                != com.mojang.blaze3d.platform.DepthTestFunction.NO_DEPTH_TEST)
-                        .depthWriteEnable(!NO_DEPTH && source.isWriteDepth() && source.wantsDepthTexture())
+                        .depthTestEnable(depthTest)
+                        .depthWriteEnable(depthTest && source.isWriteDepth())
                         .depthCompareOp(BlazeState.compareOp(source.getDepthTestFunction().name()));
                 var blend = source.getBlendFunction().orElse(null);
                 var attachment = VkPipelineColorBlendAttachmentState.calloc(1, stack);
