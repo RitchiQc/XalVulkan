@@ -96,6 +96,7 @@ public final class SodiumVkTerrains {
         if (failed) {
             return;
         }
+        long pT = System.nanoTime();
         try {
             renderLocked(matrices, commandList, lists, pass, camera, fog, indexed, terrainSampler,
                     sharedIndexBuffer, filler);
@@ -103,6 +104,9 @@ public final class SodiumVkTerrains {
             failed = true;
             LOG.warn("Sodium-Vulkan : rendu du terrain impossible : " + error);
             Blaze.fail(new IllegalStateException("Sodium-Vulkan terrain : " + error, error));
+        } finally {
+            VkBlazeEncoder.Prof.sodiumNs += System.nanoTime() - pT;
+            VkBlazeEncoder.Prof.sodiumN++;
         }
     }
 
@@ -148,6 +152,7 @@ public final class SodiumVkTerrains {
         RenderPass raw = encoder.beginCustomPass(colorView, depthView);
         try {
             int serial = encoder.frameSerial();
+            int slotIndex = encoder.currentSlot();
             VkCommandBuffer cmd = encoder.commandBuffer();
             long pipeline = pipeline(context, encoder.currentRenderPassHandle(), colorFormat,
                     depthFormat, pass.getPipeline());
@@ -199,7 +204,7 @@ public final class SodiumVkTerrains {
                         || !(indexGpu instanceof BlazeResources.BlazeBuffer elements)) {
                     continue;
                 }
-                long indirectOffset = reserveIndirect(serial, batch.size);
+                long indirectOffset = reserveIndirect(serial, slotIndex, batch.size);
                 if (indirectOffset < 0) {
                     continue;
                 }
@@ -233,7 +238,7 @@ public final class SodiumVkTerrains {
     }
 
     /** Reserve la place des commandes indirectes de la frame ; -1 si le tampon est plein. */
-    private static long reserveIndirect(int serial, int drawCount) {
+    private static long reserveIndirect(int serial, int slot, int drawCount) {
         if (serial != indirectSerial) {
             indirectSerial = serial;
             indirectCursor = 0;
@@ -243,7 +248,7 @@ public final class SodiumVkTerrains {
                     + (indirectCursor + drawCount) + " > " + INDIRECT_COMMANDS + ")");
             return -1L;
         }
-        long offset = (long) indirectCursor * INDIRECT_STRIDE;
+        long offset = ((long) slot * INDIRECT_COMMANDS + indirectCursor) * INDIRECT_STRIDE;
         indirectCursor += drawCount;
         return offset;
     }
@@ -420,7 +425,7 @@ public final class SodiumVkTerrains {
                 (long) RING * GLOBALS_BYTES, null);
         indirect = new BlazeResources.BlazeBuffer(context,
                 BlazeState.BUFFER_INDIRECT | BlazeState.BUFFER_MAP_WRITE,
-                (long) INDIRECT_COMMANDS * INDIRECT_STRIDE, null);
+                (long) INDIRECT_COMMANDS * VkBlazeEncoder.SLOTS * INDIRECT_STRIDE, null);
         try (MemoryStack stack = stackPush()) {
             VkDescriptorBufferInfo.Buffer infos = VkDescriptorBufferInfo.calloc(RING, stack);
             VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(RING, stack);

@@ -63,3 +63,10 @@ Lumiere : `lightUV = a_LightAndData.xy / 256.0`.
 2. Fondu de chunk (`u_chunkFades` / `ChunkData` UBO) et echantillonnage `sampleNearest`/RGSS de Sodium si l atlas bave.
 3. Tester avec Iris (shaders off, puis shaderpack : le chemin Iris + XalVulkan passe par la composition), puis retirer `sodium` de `blockingMods()` en mode `auto`.
 4. Cedric : quand le rendu est valide, activer le module par defaut (retirer le drapeau) et mesurer les FPS vs Sodium OpenGL.
+## Performance 0.19.66 (pipelining Vulkan 2 frames)
+
+- `VkBlazeEncoder` utilise 2 slots de frame (CB, fence, pool de descripteurs, arenes staging/snapshot, ombres vertex, files de destruction). La frame N+1 est enregistree pendant l'execution GPU de la frame N ; le fence d'un slot n'est attendu qu'a sa reutilisation.
+- `BlazePresenter` presente sans attendre le fence ; un semaphore `imageAvailable` par slot et les semaphores `renderFinished` par image evitent toute reuse trop tot.
+- Les barrieres d'images utilisent des stages/access cibles par layout (graphics stages pour couleur/profondeur/shader-read, transfer pour les copies) ; dependance de sous-passe etendue aux ecritures couleur/profondeur precedentes.
+- `SodiumVkTerrains` : tampon indirect en anneau par slot, `SodiumVkCommandList.copyBufferSubData` attend les autres slots uniquement lors d'un upload de chunk (`BlazeVulkanBridge.awaitUploadSafety()`), temps de rendu cumule dans `sodiumUs`.
+- `%TEMP%\xal-perf.txt` : `msFrame` (%.2f), `msMax`, `slotWaitUs`, `sodiumUs xN`, `waitCalls`, `waitCopy`, `waitPass`, `waitUp`, `waitPool` pour diagnostiquer les `submitAndWait` restants.

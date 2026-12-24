@@ -50,6 +50,8 @@ final class BlazePresenter implements AutoCloseable {
     private boolean swapchainOutOfDate;
     private final Map<Long, Long> imageViews = new HashMap<>();
     private final Map<Long, Long> renderFinishedByImage = new HashMap<>();
+    private long[] imageAvailableBySlot;
+    private long presentedView;
     private final Map<Long, Long> framebuffers = new HashMap<>();
     private boolean atlasDumped;
     private int presented;
@@ -105,11 +107,14 @@ final class BlazePresenter implements AutoCloseable {
         if (swapchain == null) {
             return;
         }
+        VkCommandBuffer cmd = enc.frame();
+        int slot = enc.currentSlot();
+        long acquireSemaphore = imageAvailableFor(slot);
         int index;
         long pAcquire = System.nanoTime();
         try (MemoryStack stack = stackPush()) {
             IntBuffer out = stack.mallocInt(1);
-            int result = vkAcquireNextImageKHR(vk, swapchain.handle(), ~0L, swapchain.imageAvailable(),
+            int result = vkAcquireNextImageKHR(vk, swapchain.handle(), ~0L, acquireSemaphore,
                     VK_NULL_HANDLE, out);
             if (result == VK_ERROR_OUT_OF_DATE_KHR) {
                 rebuildForCurrentSize();
@@ -128,7 +133,10 @@ final class BlazePresenter implements AutoCloseable {
         int width = swapchain.width();
         int height = swapchain.height();
         ensurePipeline(format);
-        updateDescriptor(view.view);
+        if (presentedView != view.view) {
+            presentedView = view.view;
+            updateDescriptor(view.view);
+        }
         if (DEBUG_READBACK) {
             presented++;
             enc.debugReadback(view.texture);
@@ -175,7 +183,6 @@ final class BlazePresenter implements AutoCloseable {
             enc.debugDumpTexture(BlazePass.atlasTexture, "UI items atlas #" + atlasDumps);
             enc.debugDumpTexture(view.texture, "Main frame #" + atlasDumps);
         }
-        VkCommandBuffer cmd = enc.frame();
         enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         long fb = framebuffer(image, format, width, height);
         try (MemoryStack stack = stackPush()) {
@@ -197,29 +204,25 @@ final class BlazePresenter implements AutoCloseable {
             vkCmdEndRenderPass(cmd);
         }
         BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze present)");
+        long submitFence = enc.slotFence(slot);
         try (MemoryStack stack = stackPush()) {
-            LongBuffer wait = stack.longs(swapchain.imageAvailable());
+            LongBuffer wait = stack.longs(acquireSemaphore);
             IntBuffer stages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-            PointerBuffer buffers = stack.pointers(enc.commandBufferHandle());
+            PointerBuffer buffers = stack.pointers(enc.slotCommandHandle(slot));
             LongBuffer signal = stack.longs(renderFinishedFor(image));
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                     .pWaitSemaphores(wait).pWaitDstStageMask(stages)
                     .pCommandBuffers(buffers).pSignalSemaphores(signal);
             Blaze.trace("present soumission");
             long pSubmit = System.nanoTime();
-            int presentSubmit = vkQueueSubmit(context.graphicsQueue(), submit, swapchain.fence());
+            int presentSubmit = vkQueueSubmit(context.graphicsQueue(), submit, submitFence);
             VkBlazeEncoder.Prof.submitNs += System.nanoTime() - pSubmit;
             VkBlazeEncoder.Prof.submitCount++;
             if (presentSubmit != VK_SUCCESS) {
                 enc.dumpRing("present vkQueueSubmit resultat " + presentSubmit);
                 BlazeResources.check(presentSubmit, "vkQueueSubmit (blaze present)");
             }
-            long pWait = System.nanoTime();
-            BlazeResources.check(vkWaitForFences(vk, swapchain.fence(), true, ~0L),
-                    "vkWaitForFences (blaze present)");
-            VkBlazeEncoder.Prof.waitFenceNs += System.nanoTime() - pWait;
-            BlazeResources.check(vkResetFences(vk, swapchain.fence()), "vkResetFences (blaze)");
-            enc.endFrame();
+            enc.markPresentedFrame(slot);
             VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR).pWaitSemaphores(signal).swapchainCount(1)
                     .pSwapchains(stack.longs(swapchain.handle())).pImageIndices(stack.ints(index));
@@ -233,7 +236,6 @@ final class BlazePresenter implements AutoCloseable {
             }
         }
         long pRel = System.nanoTime();
-        enc.releaseFrameResources();
         VkBlazeEncoder.Prof.releaseNs += System.nanoTime() - pRel;
         if (swapchainOutOfDate) {
             swapchainOutOfDate = false;
@@ -301,6 +303,7 @@ final class BlazePresenter implements AutoCloseable {
             vkDestroySemaphore(vk, semaphore, null);
         }
         renderFinishedByImage.clear();
+        destroyImageAvailableSemaphores();
         for (long framebuffer : framebuffers.values()) {
             vkDestroyFramebuffer(vk, framebuffer, null);
         }
@@ -459,6 +462,35 @@ final class BlazePresenter implements AutoCloseable {
         }
     }
 
+    private void destroyImageAvailableSemaphores() {
+        if (imageAvailableBySlot == null) {
+            return;
+        }
+        for (int i = 0; i < imageAvailableBySlot.length; i++) {
+            if (imageAvailableBySlot[i] != 0L) {
+                vkDestroySemaphore(vk, imageAvailableBySlot[i], null);
+                imageAvailableBySlot[i] = 0L;
+            }
+        }
+    }
+
+    /** Semaphore "image disponible" par slot d encodage (une par frame en vol). */
+    private long imageAvailableFor(int slot) {
+        if (imageAvailableBySlot == null) {
+            imageAvailableBySlot = new long[VkBlazeEncoder.SLOTS];
+        }
+        if (imageAvailableBySlot[slot] == 0L) {
+            try (MemoryStack stack = stackPush()) {
+                VkSemaphoreCreateInfo info = VkSemaphoreCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+                LongBuffer out = stack.mallocLong(1);
+                BlazeResources.check(vkCreateSemaphore(vk, info, null, out), "vkCreateSemaphore (blaze present)");
+                imageAvailableBySlot[slot] = out.get(0);
+            }
+        }
+        return imageAvailableBySlot[slot];
+    }
+
     private void updateDescriptor(long textureView) {
         try (MemoryStack stack = stackPush()) {
             VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
@@ -487,6 +519,7 @@ final class BlazePresenter implements AutoCloseable {
             vkDestroySemaphore(vk, semaphore, null);
         }
         renderFinishedByImage.clear();
+        destroyImageAvailableSemaphores();
         if (pipeline != 0L) {
             vkDestroyPipeline(vk, pipeline, null);
         }

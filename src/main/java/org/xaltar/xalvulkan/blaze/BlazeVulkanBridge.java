@@ -127,6 +127,14 @@ public final class BlazeVulkanBridge {
     public static ByteBuffer mappedView(GpuBuffer buffer) {
         return buffer instanceof BlazeResources.BlazeBuffer blaze ? blaze.view : null;
     }
+
+    /** Attend que les frames precedentes aient fini de lire les buffers avant une ecriture CPU (uploads Sodium). */
+    public static void awaitUploadSafety() {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        if (encoder != null) {
+            encoder.awaitUploadSafety();
+        }
+    }
     /** vkCmdDrawIndexedIndirect dans la frame en cours (RenderPass ouvert, pipeline et index buffer lies). */
     public static void drawIndexedIndirect(GpuBuffer commands, long offset, int drawCount) {
         VkBlazeEncoder encoder = Blaze.encoder();

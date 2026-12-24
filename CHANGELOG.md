@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.66 (perf Blaze3D/Sodium-Vulkan : pipelining 2 frames, barrieres ciblees, instrumentation)
+
+- **Pipelining 2 frames (CPU/GPU)** : `VkBlazeEncoder` gere desormais `SLOTS = 2` slots independants (command buffer, fence, pool de descripteurs, arenes staging/snapshot 16 Mo, ombres vertex, listes de destruction differee). `BlazePresenter` soumet et presente sans `vkWaitForFences` ; le fence d'un slot n'est attendu qu'a sa reutilisation (`openFrameLocked`), ce qui permet d'enregistrer la frame N+1 pendant que le GPU execute la frame N. Semapere `imageAvailable` par slot, semaphores `renderFinished` par image conserves, `markPresentedFrame` libere le slot apres soumission.
+- **Ressources differees par slot** : graveyard et destructions (`destroyOrDefer`, `forget`, fermeture de buffers/textures) sont rattaches au slot de la frame qui peut encore les referencer ; le recyclage dans le pool passe par `Blaze.destroyLater` (plus de retour au pool avant le fence de la frame concernee). `cleanupAllSlotsAfterIdle()` solde tout apres `vkQueueWaitIdle`/`vkDeviceWaitIdle` (resize, `beforeSwapchainClose`, `close`).
+- **Barrieres d'images ciblees** : `VkBlazeEncoder.barrier()` n'utilise plus `ALL_COMMANDS` en source/destination mais des paires stage/access par layout (couleur/profondeur/shader-read -> `GRAPHICS_STAGES`, transfert -> `TRANSFER`, `UNDEFINED` -> `TOP_OF_PIPE`), avec dependance de sous-passe et access masks de rendu etendus pour couvrir les frames precedentes.
+- **Sodium-Vulkan** : le tampon indirect est double (un anneau par slot d'encodage, aligne sur `currentSlot()`), les copies CPU de `copyBufferSubData` attendent les autres slots uniquement quand un upload a lieu (`BlazeVulkanBridge.awaitUploadSafety()`), et `SodiumVkTerrains.render` cumule son temps (`sodiumUs`). Les uploads de textures hors render pass ne forcent plus de `submitAndWait` (`BATCH_LIMIT` par defaut 256 au lieu de 1 ; `XALVULKAN_BLAZE_BATCH=1` reste disponible).
+- **Instrumentation `%TEMP%\xal-perf.txt`** : `msFrame` a 2 decimales + `msMax`, `slotWaitUs`, `sodiumUs xN`, compteurs `waitCalls`, `waitCopy` (copyTextureToBuffer), `waitPass` (lots de passes), `waitUp` (uploads), `waitPool` (pool de descripteurs epuise).
+- **Divers** : `BlazePresenter` ne met a jour le set de presentation que si la vue change ; `BlazeResources.BlazeBuffer.close()` recycle via la file differee du slot.
+
 ## 0.19.65 (FIX blocs invisibles : ordre des octets du mapping Sodium)
 
 - **Symptome** : terrain charge, seuls l'eau et la lave (passes translucides) s'affichent ; tous les blocs SOLID/CUTOUT sont invisibles, sans erreur ni repli OpenGL.

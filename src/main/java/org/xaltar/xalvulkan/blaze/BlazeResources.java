@@ -59,6 +59,19 @@ final class BlazeResources {
         return true;
     }
 
+    /** Remet un buffer ferme dans le pool (appele apres le fence de la frame qui l utilisait). */
+    static void recycle(BlazeBuffer buffer) {
+        synchronized (POOL) {
+            if (POOL_BYTES.get() + buffer.size() > POOL_MAX_BYTES) {
+                buffer.destroyNow();
+                return;
+            }
+            POOL.computeIfAbsent(poolKey(buffer.usage(), buffer.size()),
+                    key -> new java.util.ArrayDeque<>()).addFirst(buffer);
+            POOL_BYTES.addAndGet(buffer.size());
+        }
+    }
+
     /** Appele apres une attente GPU (cleanup) : libere ou recycle les buffers fermes. */
     static void drainRecycle() {
         List<BlazeBuffer> list;
@@ -227,7 +240,8 @@ final class BlazeResources {
             if (context == null) {
                 return;
             }
-            if (recycleLater(this)) {
+            if (size() > 0L && size() <= 4L * 1024 * 1024) {
+                Blaze.destroyLater(() -> recycle(this));
                 return;
             }
             Blaze.destroyLater(this::destroyNow);
