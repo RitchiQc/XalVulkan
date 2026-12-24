@@ -1,4 +1,11 @@
 # Changelog
+## 0.19.55 (FIX diagnostic : l'exception d'origine etait masquee par une NPE du generateur de crash vanilla)
+
+- **Cause de l'arret silencieux identifiee** (grace aux diagnostics 0.19.54) : apres `vue minecraft:missing/0 mip 0+1`, une exception est levee ; Minecraft tente d'ecrire son rapport de crash et **plante a son tour** dans `CrashReportCategory.validateStackTrace` (`StackTraceElement.getFileName()` vaut `null` pour une frame issue d'une classe sans attribut `SourceFile` -> `NullPointerException: Cannot invoke "String.equals(Object)"`). Cette NPE masque l'erreur reelle : aucun `crash-*.txt`, aucun `hs_err`, et le JVM s'arrete proprement (hooks executes).
+- **`CrashReportSectionSafeMixin`** : `@Redirect` sur `StackTraceElement.getFileName()` dans `validateStackTrace` (null -> "") -> le generateur de rapport termine, **le crash-report est ecrit** et le jeu affiche la vraie erreur.
+- **`CrashReportSourceMixin`** : a la construction d'un `CrashReport`, l'exception d'origine (message + classes/chaines completes, avec `file=<null>` signale) est ecrite dans `%TEMP%\xal-crash-source.txt` -> la cause reelle est disponible meme si le rapport echoue.
+- Les deux mixins sont declares dans `xalvulkan.blaze.mixins.json` (client).
+
 ## 0.19.54 (diagnostic : arret sans crash report — journal d'etapes, piles de threads, echecs du device)
 
 - Constat sur un pack (199 mods, AMD RX 9070 XT) : le jeu s'arrete juste apres `vue minecraft:missing/0 mip 0+1` (1024x1024 RGBA8), **sans** rapport de crash Java, **sans** `hs_err`, **sans** `Blaze.fail` — seul le hook d'arret s'execute.

@@ -3,7 +3,9 @@
   "package": "org.xaltar.xalvulkan.blaze.mixin",
   "compatibilityLevel": "${mixin_compat}",
   "client": [
-    "RenderSystemInitMixin"
+    "RenderSystemInitMixin",
+    "CrashReportSourceMixin",
+    "CrashReportSectionSafeMixin"
   ],
   "injectors": {
     "defaultRequire": 1
