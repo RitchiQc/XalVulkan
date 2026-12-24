@@ -70,3 +70,9 @@ Lumiere : `lightUV = a_LightAndData.xy / 256.0`.
 - Les barrieres d'images utilisent des stages/access cibles par layout (graphics stages pour couleur/profondeur/shader-read, transfer pour les copies) ; dependance de sous-passe etendue aux ecritures couleur/profondeur precedentes.
 - `SodiumVkTerrains` : tampon indirect en anneau par slot, `SodiumVkCommandList.copyBufferSubData` attend les autres slots uniquement lors d'un upload de chunk (`BlazeVulkanBridge.awaitUploadSafety()`), temps de rendu cumule dans `sodiumUs`.
 - `%TEMP%\xal-perf.txt` : `msFrame` (%.2f), `msMax`, `slotWaitUs`, `sodiumUs xN`, `waitCalls`, `waitCopy`, `waitPass`, `waitUp`, `waitPool` pour diagnostiquer les `submitAndWait` restants.
+## 0.19.67 (perf GPU : timestamps, CLEAR, fusion des passes Sodium)
+
+- `XALVULKAN_BLAZE_GPUTIME=1` : timestamps par render pass, resultat dans `%TEMP%\xal-gputime.txt` (total GPU/frame + top passes, marqueurs C/D).
+- Render passes : variantes `loadOp=CLEAR` avec `pClearValues` (plus de `vkCmdClearAttachments` pour les clears complets).
+- Presentation : `loadOp=DONT_CARE` ; swapchain a `minImageCount + 2` images ; verification de taille fenetre amortie (1/15 frames).
+- Sodium : pass reutilisable entre SOLID/CUTOUT/TRANSLUCENT si meme cible (`sodiumMerge`) ; fermeture automatique avant toute commande hors render pass.

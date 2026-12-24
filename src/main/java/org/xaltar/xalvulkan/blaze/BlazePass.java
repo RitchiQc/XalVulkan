@@ -854,6 +854,7 @@ final class BlazePass implements RenderPass {
         closed = true;
         try {
             vkCmdEndRenderPass(cmd);
+            enc.gpuEndPass();
             enc.endRenderPass();
             enc.passDone();
         } finally {

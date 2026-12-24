@@ -22,6 +22,9 @@ final class VkBlazeEncoder implements CommandEncoder {
     static final boolean SUBMIT_EACH = System.getenv("XALVULKAN_BLAZE_SUBMIT_EACH") != null;
     private static final boolean NO_PASS = System.getenv("XALVULKAN_BLAZE_NOPASS") != null;
     private static final boolean NO_LOAD = System.getenv("XALVULKAN_BLAZE_NOLOAD") != null;
+    /** Timestamps GPU par render pass (XALVULKAN_BLAZE_GPUTIME=1) -> %TEMP%/xal-gputime.txt. */
+    static final boolean GPU_TIME = System.getenv("XALVULKAN_BLAZE_GPUTIME") != null;
+    private static final int GPU_MAX_PASSES = 48;
     private static final int BATCH_LIMIT = batchLimit();
 
     private static int batchLimit() {
@@ -60,7 +63,17 @@ final class VkBlazeEncoder implements CommandEncoder {
         static long sumPasses, sumDraws, sumSets, sumSnaps;
         static long bufCreated, itemClosed, cleanupCalls, waitsOnDestroy;
         static long slotWaitNs, sodiumNs, sodiumN, frameMaxNs;
-        static long waitCalls, swCopy, swPass, swUpload, swPool;
+        static long waitCalls, swCopy, swPass, swUpload, swPool, sodiumMerges;
+        static long frameCpuNs, presentCallNs;
+        static long gpuTotalNs, gpuPassN;
+        static final Map<String, Long> gpuLabelNs = new java.util.concurrent.ConcurrentHashMap<>();
+        static final Map<String, Long> gpuLabelCount = new java.util.concurrent.ConcurrentHashMap<>();
+        static void recordGpu(String label, long ns) {
+            gpuTotalNs += ns;
+            gpuPassN++;
+            gpuLabelNs.merge(label, ns, Long::sum);
+            gpuLabelCount.merge(label, 1L, Long::sum);
+        }
         static String memInfo;
         static void reportSamples() {
             if (SAMPLE_COUNTS.isEmpty()) {
@@ -87,7 +100,11 @@ final class VkBlazeEncoder implements CommandEncoder {
             mapN = fenceN = fenceNs = 0L;
             passNs = passN = 0L;
             slotWaitNs = sodiumNs = sodiumN = frameMaxNs = 0L;
-            waitCalls = swCopy = swPass = swUpload = swPool = 0L;
+            waitCalls = swCopy = swPass = swUpload = swPool = sodiumMerges = 0L;
+            frameCpuNs = presentCallNs = 0L;
+            gpuTotalNs = gpuPassN = 0L;
+            gpuLabelNs.clear();
+            gpuLabelCount.clear();
             sumPasses = sumDraws = sumSets = sumSnaps = 0L;
             bufCreated = itemClosed = cleanupCalls = waitsOnDestroy = 0L;
             submitNs = waitIdleNs = cleanupNs = acquireNs = khrNs = waitFenceNs = releaseNs = 0L;
@@ -134,15 +151,49 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .append(" waitFenceUs=").append(f(waitFenceNs, frameCount))
                     .append(" slotWaitUs=").append(f(slotWaitNs, frameCount))
                     .append(" sodiumUs=").append(f(sodiumNs, frameCount)).append('x').append(sodiumN / Math.max(1L, frameCount))
+                    .append(" sodiumMerge=").append(Math.round(sodiumMerges / fc))
                     .append(" waitCalls=").append(String.format(java.util.Locale.ROOT, "%.1f", waitCalls / fc))
                     .append(" waitCopy=").append(swCopy).append(" waitPass=").append(swPass)
                     .append(" waitUp=").append(swUpload).append(" waitPool=").append(swPool)
                     .append(" releaseUs=").append(f(releaseNs, frameCount))
+                    .append(" frameCpuUs=").append(f(frameCpuNs, frameCount))
+                    .append(" presentCallUs=").append(f(presentCallNs, frameCount))
+                    .append(" shadowTotUs=").append(f(shadowNs, frameCount))
+                    .append(" uniformTotUs=").append(f(uniformNs, frameCount))
+                    .append(" setTotUs=").append(f(setNs, frameCount))
+                    .append(" dynTotUs=").append(f(dynNs, frameCount))
+                    .append(" bindTotUs=").append(f(bindNs, frameCount))
+                    .append(" setUniTotUs=").append(f(setUniNs, frameCount))
+                    .append(" vbindTotUs=").append(f(vbindNs, frameCount))
+                    .append(" drawTotUs=").append(f(drawNs, frameCount))
+                    .append(" writeTotUs=").append(f(writeNs, frameCount))
+                    .append(" passTotUs=").append(f(passNs, frameCount))
+                    .append(" gpuUs=").append(f(gpuTotalNs, frameCount))
                     .append(" mem=").append(memInfo == null ? "?" : memInfo);
             try {
                 java.nio.file.Files.writeString(java.nio.file.Path.of(
                         System.getProperty("java.io.tmpdir"), "xal-perf.txt"), sb.toString());
             } catch (Exception ignored) {
+            }
+            if (GPU_TIME || gpuTotalNs > 0L) {
+                StringBuilder gpu = new StringBuilder("frames=").append(frameCount)
+                        .append(" gpuUs=").append(f(gpuTotalNs, frameCount))
+                        .append(" passes=").append(Math.round(gpuPassN / fc))
+                        .append(" C=clear D=profondeur")
+                        .append(System.lineSeparator());
+                gpuLabelNs.entrySet().stream()
+                        .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+                        .limit(25)
+                        .forEach(entry -> gpu.append(String.format(java.util.Locale.ROOT,
+                                "%6d us/frame  x%-4.1f  %s%n",
+                                Math.round(entry.getValue() / fc / 1000.0),
+                                gpuLabelCount.getOrDefault(entry.getKey(), 0L) / fc,
+                                entry.getKey())));
+                try {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(
+                            System.getProperty("java.io.tmpdir"), "xal-gputime.txt"), gpu.toString());
+                } catch (Exception ignored) {
+                }
             }
             reportSamples();
             reset();
@@ -222,7 +273,13 @@ final class VkBlazeEncoder implements CommandEncoder {
     private final VulkanContext context;
     private final VkDevice vk;
     private final FrameSlot[] slots = new FrameSlot[SLOTS];
+    private float gpuTimestampPeriodNs = 1f;
     private int activeSlot = -1;
+    private BlazePass lingeringPass;
+    private long lingeringColor;
+    private long lingeringDepth;
+    private int lingeringWidth;
+    private int lingeringHeight;
     private int lastSlot = -1;
     private volatile boolean frameOpen;
     private boolean closed;
@@ -244,6 +301,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         long commandHandle;
         long fence;
         boolean fencePending;
+        long queryPool;
+        int gpuQueryCount;
+        int gpuOpenIndex = -1;
+        int gpuLabelCount;
+        final String[] gpuLabels = new String[GPU_MAX_PASSES];
         long descriptorPool;
         final Map<Long, Long> descriptorSets = new HashMap<>();
         final Map<String, Long> setCache = new HashMap<>();
@@ -272,6 +334,17 @@ final class VkBlazeEncoder implements CommandEncoder {
         this.device = device;
         this.context = context;
         this.vk = context.device();
+        if (GPU_TIME) {
+            try (MemoryStack stack = stackPush()) {
+                VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc(stack);
+                vkGetPhysicalDeviceProperties(context.physical(), properties);
+                float period = properties.limits().timestampPeriod();
+                if (period > 0f) {
+                    gpuTimestampPeriodNs = period;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         for (int i = 0; i < SLOTS; i++) {
             FrameSlot slot = new FrameSlot();
             try (MemoryStack stack = stackPush()) {
@@ -298,6 +371,15 @@ final class VkBlazeEncoder implements CommandEncoder {
                 LongBuffer fenceOut = stack.mallocLong(1);
                 BlazeResources.check(vkCreateFence(vk, fenceInfo, null, fenceOut), "vkCreateFence (blaze)");
                 slot.fence = fenceOut.get(0);
+                if (GPU_TIME) {
+                    VkQueryPoolCreateInfo queryInfo = VkQueryPoolCreateInfo.calloc(stack)
+                            .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                            .queryType(VK_QUERY_TYPE_TIMESTAMP).queryCount(GPU_MAX_PASSES * 2);
+                    LongBuffer queryPoolOut = stack.mallocLong(1);
+                    BlazeResources.check(vkCreateQueryPool(vk, queryInfo, null, queryPoolOut),
+                            "vkCreateQueryPool (blaze gpu)");
+                    slot.queryPool = queryPoolOut.get(0);
+                }
             }
             slots[i] = slot;
         }
@@ -331,6 +413,12 @@ final class VkBlazeEncoder implements CommandEncoder {
             BlazeResources.check(vkBeginCommandBuffer(slot.cmd, VkCommandBufferBeginInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer (blaze)");
+        }
+        slot.gpuQueryCount = 0;
+        slot.gpuOpenIndex = -1;
+        slot.gpuLabelCount = 0;
+        if (GPU_TIME && slot.queryPool != 0L) {
+            vkCmdResetQueryPool(slot.cmd, slot.queryPool, 0, GPU_MAX_PASSES * 2);
         }
         frameOpen = true;
         activeSlot = next;
@@ -373,7 +461,67 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     /** Libere les ressources differees par slot (apres attente de son fence). */
+    /** Debut de mesure GPU d'une render pass (timestamp BOTTOM_OF_PIPE avant vkCmdBeginRenderPass). */
+    void gpuBeginPass(String label) {
+        if (!GPU_TIME || activeSlot < 0) {
+            return;
+        }
+        FrameSlot slot = slots[activeSlot];
+        if (slot.queryPool == 0L || slot.gpuLabelCount >= GPU_MAX_PASSES) {
+            slot.gpuOpenIndex = -1;
+            return;
+        }
+        int index = slot.gpuLabelCount * 2;
+        slot.gpuLabels[slot.gpuLabelCount++] = label == null ? "pass" : label;
+        slot.gpuQueryCount = slot.gpuLabelCount * 2;
+        slot.gpuOpenIndex = index;
+        vkCmdWriteTimestamp(slot.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queryPool, index);
+    }
+
+    void gpuEndPass() {
+        if (!GPU_TIME || activeSlot < 0) {
+            return;
+        }
+        FrameSlot slot = slots[activeSlot];
+        if (slot.gpuOpenIndex < 0) {
+            return;
+        }
+        vkCmdWriteTimestamp(slot.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queryPool,
+                slot.gpuOpenIndex + 1);
+        slot.gpuOpenIndex = -1;
+    }
+
+    private void readGpuTimings(FrameSlot slot) {
+        if (!GPU_TIME || slot.queryPool == 0L || slot.gpuLabelCount == 0 || slot.gpuQueryCount == 0) {
+            slot.gpuLabelCount = 0;
+            slot.gpuQueryCount = 0;
+            slot.gpuOpenIndex = -1;
+            return;
+        }
+        int queries = slot.gpuQueryCount;
+        try (MemoryStack stack = stackPush()) {
+            ByteBuffer data = stack.malloc(queries * Long.BYTES);
+            int result = vkGetQueryPoolResults(vk, slot.queryPool, 0, queries, data, Long.BYTES,
+                    VK_QUERY_RESULT_64_BIT);
+            if (result == VK_SUCCESS) {
+                for (int p = 0; p < slot.gpuLabelCount; p++) {
+                    long start = data.getLong(p * 2 * Long.BYTES);
+                    long end = data.getLong((p * 2 + 1) * Long.BYTES);
+                    if (end > start) {
+                        Prof.recordGpu(slot.gpuLabels[p],
+                                Math.round((end - start) * (double) gpuTimestampPeriodNs));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        slot.gpuLabelCount = 0;
+        slot.gpuQueryCount = 0;
+        slot.gpuOpenIndex = -1;
+    }
+
     private void cleanupSlot(FrameSlot slot) {
+        readGpuTimings(slot);
         List<AutoCloseable> items = new ArrayList<>(slot.graveyard);
         slot.graveyard.clear();
         Prof.itemClosed += items.size();
@@ -574,6 +722,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     void barrier(long image, int aspect, int oldLayout, int newLayout, int baseMip, int levelCount) {
+        closeLingeringPass();
         try (MemoryStack stack = stackPush()) {
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
             barrier.get(0).sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
@@ -699,8 +848,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         };
     }
 
-    long renderPassFor(int colorFormat, int depthFormat) {
-        long key = colorFormat | ((long) depthFormat << 32);
+    long renderPassFor(int colorFormat, int depthFormat, boolean clearColor, boolean clearDepth) {
+        long key = colorFormat | ((long) depthFormat << 32)
+                | (clearColor ? 1L << 62 : 0L) | (clearDepth ? 1L << 63 : 0L);
         Long existing = renderPasses.get(key);
         if (existing != null) {
             return existing;
@@ -709,13 +859,15 @@ final class VkBlazeEncoder implements CommandEncoder {
             int count = depthFormat != 0 ? 2 : 1;
             VkAttachmentDescription.Buffer att = VkAttachmentDescription.calloc(count, stack);
             att.get(0).format(colorFormat).samples(VK_SAMPLE_COUNT_1_BIT)
-                    .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                    .loadOp(clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
                     .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .initialLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
                     .finalLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if (count == 2) {
                 att.get(1).format(depthFormat).samples(VK_SAMPLE_COUNT_1_BIT)
-                        .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                        .loadOp(clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                        .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
                         .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
                         .initialLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                         .finalLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
@@ -1068,6 +1220,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     void beforeSwapchainClose() {
         lockFrame();
         try {
+            closeLingeringPass();
             if (frameOpen && currentRenderPass == 0) {
                 submitAndWaitLocked();
             }
@@ -1111,6 +1264,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private void submitAndWaitLocked() { perfSubmits++;
+        closeLingeringPass();
         if (!frameOpen) {
             return;
         }
@@ -1184,6 +1338,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Fin de frame apres soumission de la presentation : le slot reste en vol jusqu'a son fence. */
     void markPresentedFrame(int slot) {
+        closeLingeringPass();
         slots[slot].fencePending = true;
         frameOpen = false;
         activeSlot = -1;
@@ -1209,6 +1364,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Rendu externe (dynamic rendering) entre deux render passes : verrouille la frame et transitionne la cible. */
     BlazeVulkanBridge.External beginExternal(String label) {
+        closeLingeringPass();
         if (currentRenderPass != 0) {
             throw new IllegalStateException("render pass Blaze3D ouverte : rendu externe impossible");
         }
@@ -1303,8 +1459,9 @@ final class VkBlazeEncoder implements CommandEncoder {
     @Override
     public RenderPass createRenderPass(Supplier<String> label, GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth) {
+        String name = null;
         try {
-            String name = label == null ? null : label.get();
+            name = label == null ? null : label.get();
             if (name != null && name.contains("panorama")) {
                 BlazeTextures.MENU_SEEN = true;
             }
@@ -1315,7 +1472,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         try {
             long pT = System.nanoTime();
-            RenderPass created = beginPass(colorView, clearColor, depthView, clearDepth);
+            RenderPass created = beginPass(colorView, clearColor, depthView, clearDepth, name);
             Prof.passNs += System.nanoTime() - pT;
             Prof.passN++;
             return created;
@@ -1330,12 +1487,54 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Passe de rendu ouverte par un module externe (Sodium) sur la cible courante : pas de clear. */
     RenderPass beginCustomPass(GpuTextureView colorView, GpuTextureView depthView) {
-        return beginPass(colorView, OptionalInt.empty(), depthView, OptionalDouble.empty());
+        return beginPass(colorView, OptionalInt.empty(), depthView, OptionalDouble.empty(), null);
+    }
+
+    RenderPass beginCustomPass(String tag, GpuTextureView colorView, GpuTextureView depthView) {
+        return beginPass(colorView, OptionalInt.empty(), depthView, OptionalDouble.empty(), tag);
+    }
+
+    /** Passe Sodium reutilisable : garde la render pass ouverte si la cible suivante est identique. */
+    void beginReusablePass(String tag, GpuTextureView colorView, GpuTextureView depthView) {
+        BlazeTextures.BlazeTextureView cv = (BlazeTextures.BlazeTextureView) colorView;
+        BlazeTextures.BlazeTextureView dv = depthView == null ? null : (BlazeTextures.BlazeTextureView) depthView;
+        long colorAttachment = attachmentView(cv);
+        long depthAttachment = dv == null ? 0L : attachmentView(dv);
+        int width = cv.getWidth(0);
+        int height = cv.getHeight(0);
+        if (lingeringPass != null && lingeringColor == colorAttachment && lingeringDepth == depthAttachment
+                && lingeringWidth == width && lingeringHeight == height) {
+            Prof.sodiumMerges++;
+            return;
+        }
+        closeLingeringPass();
+        RenderPass pass = beginCustomPass(tag, colorView, depthView);
+        if (pass instanceof BlazePass blazePass) {
+            lingeringPass = blazePass;
+            lingeringColor = colorAttachment;
+            lingeringDepth = depthAttachment;
+            lingeringWidth = width;
+            lingeringHeight = height;
+        }
+    }
+
+    /** Ferme la render pass Sodium laissee ouverte (a appeler avant toute autre commande hors render pass). */
+    void closeLingeringPass() {
+        BlazePass pass = lingeringPass;
+        if (pass == null) {
+            return;
+        }
+        lingeringPass = null;
+        try {
+            pass.close();
+        } catch (Throwable ignored) {
+        }
     }
 
     private RenderPass beginPass(GpuTextureView colorView, OptionalInt clearColor,
-            GpuTextureView depthView, OptionalDouble clearDepth) {
+            GpuTextureView depthView, OptionalDouble clearDepth, String tag) {
         countPass();
+        closeLingeringPass();
         lockFrame();
         Blaze.trace("render pass " + colorView.getWidth(0) + "x" + colorView.getHeight(0) + " -> "
                 + colorView.texture().getLabel());
@@ -1360,39 +1559,35 @@ final class VkBlazeEncoder implements CommandEncoder {
         int width = cv.getWidth(0);
         int height = cv.getHeight(0);
         int depthFormat = dt == null ? 0 : dt.vkFormat;
-        long renderPass = renderPassFor(ct.vkFormat, depthFormat);
+        boolean clearC = clearColor.isPresent();
+        boolean clearD = dt != null && clearDepth.isPresent();
+        long renderPass = renderPassFor(ct.vkFormat, depthFormat, clearC, clearD);
         VkCommandBuffer buffer = frame();
         transition(ct.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         if (dt != null) {
             transition(dt.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         }
         long fb = framebuffer(renderPass, attachmentView(cv), depthAttachment, width, height);
+        String gpuLabel = (tag == null || tag.isBlank() ? "" : tag + " / ") + ct.getLabel()
+                + " " + width + "x" + height + (clearC ? " C" : "") + (clearD ? " D" : "");
+        gpuBeginPass(gpuLabel);
         try (MemoryStack stack = stackPush()) {
             VkRenderPassBeginInfo begin = VkRenderPassBeginInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
                     .renderPass(renderPass).framebuffer(fb)
                     .renderArea(a -> a.offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height)));
-            vkCmdBeginRenderPass(buffer, begin, VK_SUBPASS_CONTENTS_INLINE);
-            boolean clearD = dt != null && clearDepth.isPresent();
-            if (clearColor.isPresent() || clearD) {
-                VkClearAttachment.Buffer clears = VkClearAttachment.calloc(2, stack);
-                int count = 0;
-                if (clearColor.isPresent()) {
-                    clears.get(count).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(0);
-                    clearColor(clears.get(count).clearValue().color(), clearColor.getAsInt());
-                    count++;
+            if (clearC || clearD) {
+                int clearCount = dt != null ? 2 : 1;
+                VkClearValue.Buffer clearValues = VkClearValue.calloc(clearCount, stack);
+                if (clearC) {
+                    clearColor(clearValues.get(0).color(), clearColor.getAsInt());
                 }
                 if (clearD) {
-                    clears.get(count).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT).colorAttachment(1);
-                    clears.get(count).clearValue().depthStencil().depth((float) clearDepth.getAsDouble()).stencil(0);
-                    count++;
+                    clearValues.get(1).depthStencil().depth((float) clearDepth.getAsDouble()).stencil(0);
                 }
-                clears.limit(count);
-                VkClearRect.Buffer rect = VkClearRect.calloc(1, stack);
-                rect.get(0).rect(r -> r.offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height)));
-                rect.get(0).baseArrayLayer(0).layerCount(1);
-                vkCmdClearAttachments(buffer, clears, rect);
+                begin.pClearValues(clearValues);
             }
+            vkCmdBeginRenderPass(buffer, begin, VK_SUBPASS_CONTENTS_INLINE);
         }
         layouts.put(ct.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (dt != null) {
@@ -1462,12 +1657,13 @@ final class VkBlazeEncoder implements CommandEncoder {
         BlazeTextures.BlazeTexture dt = (BlazeTextures.BlazeTexture) depth;
         lockFrame();
         try {
+            closeLingeringPass();
             if (currentRenderPass != 0) {
                 return;
             }
             Blaze.trace("clear region " + ct.getLabel() + " " + x + "," + y + " " + width + "x" + height);
             int depthFormat = dt == null ? 0 : dt.vkFormat;
-            long renderPass = renderPassFor(ct.vkFormat, depthFormat);
+            long renderPass = renderPassFor(ct.vkFormat, depthFormat, false, false);
             VkCommandBuffer buffer = frame();
             transition(ct.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             long depthAttachment = 0L;
@@ -1485,6 +1681,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                         .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
                         .renderPass(renderPass).framebuffer(fb)
                         .renderArea(a -> a.offset(o -> o.x(0).y(0)).extent(e -> e.width(texW).height(texH)));
+                gpuBeginPass("clear-region " + ct.getLabel() + " " + width + "x" + height);
                 vkCmdBeginRenderPass(buffer, begin, VK_SUBPASS_CONTENTS_INLINE);
                 VkClearAttachment.Buffer clears = VkClearAttachment.calloc(dt != null ? 2 : 1, stack);
                 clears.get(0).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(0);
@@ -1498,6 +1695,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                 rect.get(0).baseArrayLayer(0).layerCount(1);
                 vkCmdClearAttachments(buffer, clears, rect);
                 vkCmdEndRenderPass(buffer);
+                gpuEndPass();
             }
             layouts.put(ct.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if (dt != null) {
@@ -2290,6 +2488,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             if (delta > Prof.frameMaxNs) {
                 Prof.frameMaxNs = delta;
             }
+            if (lastPresentEndNanos != 0L && nowNanos > lastPresentEndNanos) {
+                Prof.frameCpuNs += nowNanos - lastPresentEndNanos;
+            }
         }
         lastPresentNanos = nowNanos;
         Prof.frameCount++;
@@ -2315,7 +2516,10 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (presenter == null) {
             presenter = new BlazePresenter(this, context);
         }
+        long pPresent = System.nanoTime();
         presenter.present(view);
+        Prof.presentCallNs += System.nanoTime() - pPresent;
+        lastPresentEndNanos = System.nanoTime();
         if (RESIZE_TEST && presentCount > 60 && presentCount % 60 == 0) {
             long window = org.xaltar.xalvulkan.XalVulkan.glfwWindowHandle();
             if (window != 0L) {
@@ -2331,6 +2535,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     private int fpsFrames;
     private long fpsNanos;
     private long lastPresentNanos;
+    private long lastPresentEndNanos;
     private static final int[] RESIZE_TEST_SIZES = {1024, 600, 1400, 800, 870, 519, 640, 400, 1200, 700};
     private int resizeStep;
 
@@ -2362,6 +2567,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             return;
         }
         closed = true;
+        closeLingeringPass();
         submitAndWait();
         if (presenter != null) {
             presenter.close();
@@ -2385,6 +2591,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             if (slot.fence != 0L) {
                 vkDestroyFence(vk, slot.fence, null);
                 slot.fence = 0L;
+            }
+            if (slot.queryPool != 0L) {
+                vkDestroyQueryPool(vk, slot.queryPool, null);
+                slot.queryPool = 0L;
             }
             if (slot.descriptorPool != 0L) {
                 vkDestroyDescriptorPool(vk, slot.descriptorPool, null);

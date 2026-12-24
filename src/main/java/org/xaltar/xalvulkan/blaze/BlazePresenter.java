@@ -58,6 +58,7 @@ final class BlazePresenter implements AutoCloseable {
     private int atlasDumps;
     private int presentCount;
     private int followUpFrame;
+    private int sizeCheckSkip;
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
         this.enc = enc;
@@ -103,6 +104,7 @@ final class BlazePresenter implements AutoCloseable {
         }
     }
     void present(BlazeTextures.BlazeTextureView view) {
+        enc.closeLingeringPass();
         Swapchain swapchain = ensureSwapchain();
         if (swapchain == null) {
             return;
@@ -185,6 +187,7 @@ final class BlazePresenter implements AutoCloseable {
         }
         enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         long fb = framebuffer(image, format, width, height);
+        enc.gpuBeginPass("present " + width + "x" + height);
         try (MemoryStack stack = stackPush()) {
             VkRenderPassBeginInfo begin = VkRenderPassBeginInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
@@ -202,6 +205,7 @@ final class BlazePresenter implements AutoCloseable {
                     stack.longs(descriptorSet), null);
             vkCmdDraw(cmd, 3, 1, 0, 0);
             vkCmdEndRenderPass(cmd);
+            enc.gpuEndPass();
         }
         BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze present)");
         long submitFence = enc.slotFence(slot);
@@ -251,6 +255,11 @@ final class BlazePresenter implements AutoCloseable {
         if (current == null || window == 0L) {
             return null;
         }
+        if (cachedSwapchain == current.handle() && sizeCheckSkip > 0) {
+            sizeCheckSkip--;
+            return current;
+        }
+        sizeCheckSkip = 15;
         try (MemoryStack stack = stackPush()) {
             IntBuffer w = stack.mallocInt(1);
             IntBuffer h = stack.mallocInt(1);
@@ -340,7 +349,7 @@ final class BlazePresenter implements AutoCloseable {
             LongBuffer out = stack.mallocLong(1);
             VkAttachmentDescription.Buffer att = VkAttachmentDescription.calloc(1, stack);
             att.get(0).format(format).samples(VK_SAMPLE_COUNT_1_BIT)
-                    .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                    .loadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
                     .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
                     .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED).finalLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

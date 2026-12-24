@@ -149,7 +149,9 @@ public final class SodiumVkTerrains {
         } finally {
             encoder.unlockFrame();
         }
-        RenderPass raw = encoder.beginCustomPass(colorView, depthView);
+        String passTag = pass.isTranslucent() ? "sodium translucent"
+                : pass.supportsFragmentDiscard() ? "sodium cutout" : "sodium solid";
+        encoder.beginReusablePass(passTag, colorView, depthView);
         try {
             int serial = encoder.frameSerial();
             int slotIndex = encoder.currentSlot();
@@ -224,8 +226,9 @@ public final class SodiumVkTerrains {
                         INDIRECT_STRIDE);
                 encoder.countDraw();
             }
-        } finally {
-            raw.close();
+        } catch (Throwable error) {
+            encoder.closeLingeringPass();
+            throw error;
         }
     }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.67 (perf GPU/Sodium : timestamps GPU, render passes CLEAR, passes Sodium fusionnees, swapchain)
+
+- **Diagnostic GPU** : nouveaux timestamps Vulkan par render pass (actives par `XALVULKAN_BLAZE_GPUTIME=1`, ecrits dans `%TEMP%\xal-gputime.txt` : total GPU/frame + top passes avec dimensions, marqueurs `C`=clear couleur, `D`=clear profondeur). Ajout dans `xal-perf.txt` de `gpuUs`, `frameCpuUs`, `presentCallUs`, `sodiumMerge` et des totaux µs/frame par categorie (`shadowTotUs`, `uniformTotUs`, `setTotUs`, `dynTotUs`, `bindTotUs`, `setUniTotUs`, `vbindTotUs`, `drawTotUs`, `writeTotUs`, `passTotUs`).
+- **Render passes avec `loadOp=CLEAR`** : le cache de render passes est indexe par `(colorFormat, depthFormat, clearColor, clearDepth)` ; les clears couleur/profondeur complets passent par `VkRenderPassBeginInfo.pClearValues` au lieu de charger l'ancien contenu puis `vkCmdClearAttachments` (moins de bande passante GPU).
+- **Presentation** : le pass de presentation utilise `loadOp = DONT_CARE` (le quad plein ecran couvre toute l'image), et la verification de taille de fenetre dans `BlazePresenter.ensureSwapchain()` n'interroge GLFW que toutes les 15 frames (les cas `OUT_OF_DATE`/`SUBOPTIMAL` forcent toujours la reconstruction).
+- **Swapchain** : nombre d'images porte a `minImageCount + 2` (borne par `maxImageCount`) pour reduire les attentes de `vkAcquireNextImageKHR`.
+- **Sodium-Vulkan** : les render passes Sodium peuvent rester ouvertes entre deux appels de rendu quand la cible (vues couleur/profondeur, dimensions) est identique — `sodiumMerge` compte les fusions SOLID/CUTOUT/TRANSLUCENT ; la pass est fermee automatiquement avant toute autre commande hors render pass (transition/barriere, nouvelle pass, submit, resize, close, presentation).
+
 ## 0.19.66 (perf Blaze3D/Sodium-Vulkan : pipelining 2 frames, barrieres ciblees, instrumentation)
 
 - **Pipelining 2 frames (CPU/GPU)** : `VkBlazeEncoder` gere desormais `SLOTS = 2` slots independants (command buffer, fence, pool de descripteurs, arenes staging/snapshot 16 Mo, ombres vertex, listes de destruction differee). `BlazePresenter` soumet et presente sans `vkWaitForFences` ; le fence d'un slot n'est attendu qu'a sa reutilisation (`openFrameLocked`), ce qui permet d'enregistrer la frame N+1 pendant que le GPU execute la frame N. Semapere `imageAvailable` par slot, semaphores `renderFinished` par image conserves, `markPresentedFrame` libere le slot apres soumission.
