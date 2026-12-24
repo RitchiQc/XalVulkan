@@ -1,4 +1,9 @@
 # Changelog
+## 0.19.30 (Phase 2.2 - diagnostic inventaire creatif : dump des draws rendus dans l'atlas)
+
+- **Resultat du run trace 0.19.29** (0 `FAIL`, fermeture propre) : le GUI lie bien l'atlas des icones — `gui_textured tex0=UI items atlas 512x512 ... n=72 target=Main / Color pass 854x480` (18 quads). La frame contient 60 passes `render pass 512x512 -> UI items atlas` (scissor 32x32 en grille de 16 colonnes, `entity_cutout` / `item_entity_translucent_cull`, drawIndexed 36..540), 1 `clear color/depth UI items atlas`, puis le GUI. Tout est emis correctement : le probleme est dans le contenu rendu dans l'atlas ou sa lecture.
+- **`XALVULKAN_BLAZE_DUMPPIPE`** : les draws dont la cible est `UI items atlas` sont desormais aussi dumps dans `%TEMP%\xal-quads.txt` (6 max, cle distincte `atlas:<pipeline>`) : PROJ / MV / LIGHT / FOG / GLOBALS, positions, octets bruts (couleur/UV), EXTREMES. Le dump inclut maintenant `scissor x,y WxH` et la taille du `pass`.
+
 ## 0.19.29 (Phase 2.2 - diagnostic inventaire creatif : trace des textures du GUI)
 
 - **Analyse du run trace** (0 `FAIL`, fermeture propre) : la recherche « cr » est bien emise. Le jeu rend chaque icone d'item dans une texture hors-ecran `512x512 -> UI items atlas` (44 passes `item_entity_translucent_cull` / `entity_cutout` avec `scissor 32x32` chacune, `drawIndexed ~492`), puis le GUI dessine 18 quads (`gui_textured`, `drawIndexed 72`) qui lisent cet atlas. `clear color/depth UI items atlas` une fois avant les passes. Le backend ne trace pas quel label de texture est lie a `Sampler0` pour `gui_textured` (seuls les labels contenant « default » etaient traces).

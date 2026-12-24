@@ -510,6 +510,15 @@ final class BlazePass implements RenderPass {
                 dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
             }
         }
+        if (PIPE_DUMP != null && lastVertex != null && targetLabel != null
+                && targetLabel.contains("UI items atlas")) {
+            String key = "atlas:" + locSeq;
+            Integer seen = pipeDumpSeen.get(key);
+            if (seen == null || seen < 6) {
+                pipeDumpSeen.put(key, (seen == null ? 0 : seen) + 1);
+                dumpPipe(locSeq, baseVertex, firstIndex, indexCount);
+            }
+        }
         vkCmdDrawIndexed(cmd, indexCount, Math.max(1, instanceCount), firstIndex, baseVertex, 0);
     }
 
@@ -529,6 +538,8 @@ final class BlazePass implements RenderPass {
     private void dumpPipe(String locSeq, int baseVertex, int firstIndex, int indexCount) {
         try {
             StringBuilder sb = new StringBuilder("PIPEDUMP " + locSeq + " target=" + targetLabel
+                    + " scissor " + scissorX + "," + scissorY + " " + scissorW + "x" + scissorH
+                    + " pass " + width + "x" + height
                     + " n=" + indexCount + " fi=" + firstIndex + " bv=" + baseVertex
                     + " views=" + views.keySet() + " uniforms=" + uniforms.keySet()
                     + " stride=" + pipeline.source().getVertexFormat().getVertexSize()
