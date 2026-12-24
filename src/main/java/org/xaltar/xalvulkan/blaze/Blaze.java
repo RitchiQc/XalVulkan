@@ -24,6 +24,8 @@ public final class Blaze {
     private static final String MODE = detectMode();
     public static final boolean REQUESTED = MODE != null;
     public static final boolean AUTO = "auto".equals(MODE);
+    /** -Dxalvulkan.blaze.force : ignore les garde-fous (test des renderers en cours de portage). */
+    private static final boolean FORCE_GUARD = System.getProperty("xalvulkan.blaze.force") != null;
 
     private static volatile VkBlazeEncoder encoder;
     private static Field deviceField;
@@ -197,12 +199,13 @@ public final class Blaze {
             }
             glDevice = current;
             BlazeShaders.source(source);
-            if (voxyLoaded()) {
-                if (AUTO) {
-                    LOG.info("Blaze3D Vulkan (auto) : Voxy charge (OpenGL-only en 1.21.x), OpenGL au demarrage");
+            java.util.List<String> blockers = blockingMods();
+            if (!blockers.isEmpty()) {
+                if (AUTO && !FORCE_GUARD) {
+                    LOG.info("Blaze3D Vulkan (auto) : mods OpenGL-only charges " + blockers + ", OpenGL au demarrage");
                     return false;
                 }
-                LOG.warn("Blaze3D Vulkan force avec Voxy : Voxy n'a pas de renderer Vulkan en 1.21.x, crash attendu");
+                LOG.warn("Blaze3D Vulkan force avec mods OpenGL-only " + blockers + " : terrain GL, crash attendu");
             }
             if (AUTO && org.xaltar.xalvulkan.IrisState.installed()
                     && org.xaltar.xalvulkan.IrisState.active()) {
@@ -218,13 +221,18 @@ public final class Blaze {
         }
     }
 
-    /** Voxy (id inchange pour les forks) est OpenGL-only sur 1.21.x : aucun renderer Vulkan. */
-    static boolean voxyLoaded() {
-        try {
-            return net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("voxy");
-        } catch (Throwable unavailable) {
-            return false;
+    /** Mods dont le renderer de terrain est OpenGL-only en 1.21.x (Sodium 0.8.x, Voxy) : bloquants en mode auto. */
+    private static java.util.List<String> blockingMods() {
+        java.util.List<String> mods = new java.util.ArrayList<>();
+        for (String id : new String[]{"sodium", "voxy"}) {
+            try {
+                if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded(id)) {
+                    mods.add(id);
+                }
+            } catch (Throwable unavailable) {
+            }
         }
+        return mods;
     }
 
     /** Device Vulkan a installer dans {@code RenderSystem.DEVICE}. */

@@ -111,15 +111,12 @@ final class BlazePass implements RenderPass {
     }
 
     private void pipelineStep(RenderPipeline renderPipeline) {
-        long startNanos = System.nanoTime();
         BlazePipelines.Pipeline next = BlazePipelines.pipeline(enc.context(),
                 enc.currentRenderPassHandle(), colorFormat, depthFormat, renderPipeline);
         if (next == pipeline) {
             return;
         }
         pipeline = next;
-        LOG.info("Blaze3D Vulkan : pipeline " + renderPipeline.getLocation() + " compile en "
-                + (System.nanoTime() - startNanos) / 1_000_000 + " ms");
         set = enc.descriptorSet(pipeline);
         dirty = true;
         bound = false;

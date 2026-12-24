@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.59 (compat Sodium : garde-fou + logs pipelines)
+
+- **Cause du crash a l entree dans le monde (sans Voxy)** : Sodium 0.8.12 (seule version 1.21.11) est **OpenGL-only pour le terrain** : `ShaderChunkRenderer.begin` caste la texture couleur du `RenderTarget` en `GlTexture` (`class_10868`) pour fabriquer un FBO GL (`GlTexture.getFbo`), puis passe par l encodeur GL de MC (`GlCommandEncoderAccessor`, mixin Sodium) et ses propres programmes GL (`GlProgram`, `GlBuffer`, MDI GL46). En mode device Vulkan, `BlazeTexture` n est pas une `GlTexture` -> `ClassCastException`.
+- **Garde-fou etendu** (`Blaze.beginInstall`) : en mode `auto`, rester en OpenGL si un mod au renderer de terrain OpenGL-only est charge (`sodium`, `voxy`) ; en mode force, avertissement explicite. `-Dxalvulkan.blaze.force=true` ignore les garde-fous (tests).
+- **Logs pipelines** : le log "pipeline ... compile en N ms" n est plus emis a chaque changement de pipeline dans chaque passe (des centaines de lignes/s en menu) mais une seule fois, a la vraie creation du pipeline (`BlazePipelines.pipeline`).
+- Note : Sodium sur Vulkan demande un renderer Vulkan dedie (module en cours, 0.19.60+).
+
 ## 0.19.58 (pont BlazeVulkanBridge + dynamic rendering : le backend Vulkan s'ouvre aux renderers tiers, socle d'un Voxy-Vulkan)
 
 - **`BlazeVulkanBridge`** (package `org.xaltar.xalvulkan.blaze`, API publique) : device Vulkan de XalVulkan (instance, physical device, device, file graphique, famille de file), `frameCommandBuffer()` (command buffer de la frame en cours), **cible courante** (`target()` : `VkImage`, `VkImageView` d'attachement, formats Vulkan, dimensions), conversions `vkImage(GpuTexture)` / `vkImageView(GpuTextureView)` / `vkFormat(GpuTexture)` pour les textures Blaze3D, et `dynamicRendering()`.

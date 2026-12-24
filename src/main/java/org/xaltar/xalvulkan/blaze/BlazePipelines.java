@@ -88,6 +88,7 @@ final class BlazePipelines {
         if (cached != null) {
             return cached;
         }
+        long compileStart = System.nanoTime();
         List<String> samplerNames = source.getSamplers();
         Map<String, Integer> bindings = new HashMap<>();
         List<UniformType> uniformTypes = new ArrayList<>();
@@ -196,6 +197,8 @@ final class BlazePipelines {
                 Map.copyOf(bindings), samplerNames.size(), uniformTypes.size(),
                 List.copyOf(uniformTypes), List.copyOf(descriptorTypes), colorFormat, depthFormat);
         CACHE.put(key, pipeline);
+        LOG.info("Blaze3D Vulkan : pipeline " + label + " compile en "
+                + (System.nanoTime() - compileStart) / 1_000_000 + " ms");
         return pipeline;
     }
 
