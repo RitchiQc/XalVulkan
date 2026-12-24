@@ -8,6 +8,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import net.caffeinemc.mods.sodium.client.SodiumClientMod;
 import net.caffeinemc.mods.sodium.client.gl.buffer.GlBuffer;
 import net.caffeinemc.mods.sodium.client.gl.device.CommandList;
 import net.caffeinemc.mods.sodium.client.gl.device.MultiDrawBatch;
@@ -163,6 +164,8 @@ public final class SodiumVkTerrains {
                         stack.longs(sets[slot]), null);
             }
             boolean cutout = pass.supportsFragmentDiscard();
+            boolean faceCulling = SodiumClientMod.options().performance.useBlockFaceCulling;
+            boolean indexedPass = pass.isTranslucent() && indexed;
             for (Iterator<ChunkRenderList> it = lists.iterator(pass.isTranslucent()); it.hasNext();) {
                 ChunkRenderList list = it.next();
                 RenderRegion region = list.getRegion();
@@ -172,17 +175,17 @@ public final class SodiumVkTerrains {
                 }
                 MultiDrawBatch batch = region.getCachedBatch(pass);
                 if (!batch.isFilled) {
-                    filler.fill(batch, region, storage, list, camera, pass, true, indexed);
+                    filler.fill(batch, region, storage, list, camera, pass, faceCulling, indexedPass);
                 }
                 if (batch.isEmpty()) {
                     continue;
                 }
-                if (!indexed) {
+                if (!indexedPass) {
                     sharedIndexBuffer.ensureCapacity(commandList, batch.getIndexBufferSize());
                 }
                 RenderRegion.DeviceResources resources = region.getResources();
                 GlBuffer geometry = resources == null ? null : resources.getGeometryBuffer();
-                GlBuffer index = indexed
+                GlBuffer index = indexedPass
                         ? (resources == null ? null : resources.getIndexBuffer())
                         : sharedIndexBuffer.getBufferObject();
                 GpuBuffer vertexGpu = SodiumVkCommandList.buffer(geometry);

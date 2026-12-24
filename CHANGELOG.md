@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.62 (Sodium-Vulkan : fidelite de la passe et options Sodium)
+
+- **Passe indexee** : comme Sodium, l index par region (tessellation indexee) n est utilise que pour le translucide (`pass.isTranslucent() && indexed`) ; les passes SOLID/CUTOUT utilisent l index partage (`SharedQuadIndexBuffer`) avec `ensureCapacity`.
+- **Culling des faces** : `useBlockFaceCulling` est lu depuis `SodiumClientMod.options().performance` (au lieu d un `true` fixe) pour remplir les batches exactement comme Sodium.
+- **Docs** : `docs/SODIUM-VULKAN.md` (etat 0.19.61, reste a faire) et README mis a jour.
 ## 0.19.61 (Sodium-Vulkan : terrain de Sodium rendu en Vulkan natif — pipeline, uniforms, draws indirects, mixin `DefaultChunkRenderer`)
 
 - **Renderer de terrain Vulkan** (`SodiumVkTerrains`, package `org.xaltar.xalvulkan.blaze`) : le `DefaultChunkRenderer` de Sodium 0.8.x est remplace (mixin `DefaultChunkRendererMixin`, `@Inject HEAD + cancel`) par un rendu Vulkan dans la frame XalVulkan, toujours derriere `-Dxalvulkan.blaze.sodium`.
