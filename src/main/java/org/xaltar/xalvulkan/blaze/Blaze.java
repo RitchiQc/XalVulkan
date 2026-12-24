@@ -276,6 +276,13 @@ public final class Blaze {
         boolean wasActive = active;
         active = false;
         LOG.warn("Blaze3D Vulkan interrompu, retour OpenGL : " + error);
+        try {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            error.printStackTrace(new java.io.PrintWriter(sw));
+            java.nio.file.Files.writeString(java.nio.file.Path.of(
+                    System.getProperty("java.io.tmpdir"), "xal-fail.txt"), sw.toString());
+        } catch (Exception ignored) {
+        }
         append("FAIL " + error);
         StackTraceElement[] frames = error.getStackTrace();
         for (int i = 0; i < frames.length && i < 8; i++) {

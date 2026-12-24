@@ -1,4 +1,10 @@
 # Changelog
+## 0.19.51 (FIX pool : type UNIFORM_BUFFER_DYNAMIC + trace xal-fail.txt)
+
+- **Fix du crash 0.19.50** : `vkAllocateDescriptorSets` echouait (`VK_ERROR_OUT_OF_POOL_MEMORY`) parce que le `VkDescriptorPool` ne declarait pas `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC` (ajoute, 393216 entrees).
+- **Resultat mesure** (ecran titre, 200 frames) : `sets` 31221 → **1017** (÷31), `updDesc` 31221 → **1017**, `binds` inchange (1 par draw), `snaps` ~53k, `submits` 172.
+- `Blaze.fail` ecrit desormais la stacktrace dans `%TEMP%\xal-fail.txt` (le log XalLog n'etait pas capte).
+
 ## 0.19.50 (perf : UBO en dynamic offsets + cache de descriptor sets par frame)
 
 - **Mesure 0.19.49** (ecran titre, ~156 draws/frame) : `sets=31221` et `updDesc=31221` par 200 frames → **1 set alloue + 1 reecriture complete des descripteurs par draw**, plus `binds=31221`.
