@@ -150,7 +150,9 @@ public final class SodiumVkCommandList implements CommandList {
         ByteBuffer view = base.duplicate();
         view.position(start);
         view.limit(end);
-        GlBufferMapping mapping = new GlBufferMapping(buffer, view.slice());
+        // duplicate()/slice() repassent en BIG_ENDIAN : les indices u32/u16 doivent rester en ordre natif.
+        ByteBuffer slice = view.slice().order(java.nio.ByteOrder.nativeOrder());
+        GlBufferMapping mapping = new GlBufferMapping(buffer, slice);
         buffer.setActiveMapping(mapping);
         return mapping;
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.65 (FIX blocs invisibles : ordre des octets du mapping Sodium)
+
+- **Symptome** : terrain charge, seuls l'eau et la lave (passes translucides) s'affichent ; tous les blocs SOLID/CUTOUT sont invisibles, sans erreur ni repli OpenGL.
+- **Cause** : `SodiumVkCommandList.mapBuffer` renvoyait `view.slice()` (ou `duplicate()`), or `ByteBuffer.duplicate()`/`slice()` creent toujours un buffer en `BIG_ENDIAN` (spec Java). `SharedQuadIndexBuffer.IndexType.INTEGER.createIndexBuffer` ecrit alors les indices u32 en gros-boutiste via `asIntBuffer()` -> le GPU lit des indices corrompus (0x04000000, 0x05000000, ...) -> triangles degeneres -> blocs invisibles. Les sections translucides triees (eau/lave) utilisent un index local construit depuis un `NativeBuffer` LWJGL (ordre natif) : elles restaient correctes.
+- **Correctif** : la vue mappee est remise en `ByteOrder.nativeOrder()` avant d'etre exposee (`SodiumVkCommandList.mapBuffer`), comme le fait deja `VkBlazeEncoder.mapBuffer`.
+- Concerne aussi les sections translucides non triees qui utilisent l'index partage (elles s'afficheront desormais correctement).
 ## 0.19.64 (FIX crash a l'entree dans le monde : staging buffers mappes de Sodium sur Vulkan)
 
 - **Cause** : Sodium 0.8.12 cree ses buffers de transfert via `MappedStagingBuffer` (`CommandList.createImmutableBuffer` + `mapBuffer` avec flags persistants) et `GlBufferStreamer` (memes appels) ; notre `SodiumVkCommandList` jetait `Appel OpenGL-only de Sodium atteint sur le backend Vulkan` des le `RenderRegionManager.<init>` -> crash a la connexion au monde.

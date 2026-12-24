@@ -5,6 +5,8 @@ sans forker Sodium (approche mixins, comme Polyfrost/Polydium). Reference de lic
 (pas de copie de code, on reimplemente). Blueprint public : Polydium `vulkan/sodium/SodiumVulkan.java` (483 lignes) +
 15 mixins `mixin/client/perf/sodium/vulkan/*`.
 
+## Deja en place (0.19.65)
+- `SodiumVkCommandList.mapBuffer` : la vue mappee est remise en `ByteOrder.nativeOrder()` apres `duplicate()`/`slice()` (qui repassent en BIG_ENDIAN). Sans cela, `SharedQuadIndexBuffer.IndexType.INTEGER.createIndexBuffer` ecrivait les indices u32 en gros-boutiste : blocs SOLID/CUTOUT invisibles, seuls les index locaux translucides (eau/lave, `NativeBuffer` en ordre natif) fonctionnaient.
 ## Deja en place (0.19.64)
 - `SodiumVkCommandList` : `createImmutableBuffer` (buffer Vulkan hote attache au `GlImmutableBuffer`) et `mapBuffer` en **vue directe** sur la memoire hote coherente du buffer (`BlazeVulkanBridge.mappedView`, decoupee a `[offset, offset+longueur)`), sans `memAlloc`/`memFree` ; `unmap` detache seulement le mapping.
 - Necessaire pour `MappedStagingBuffer` (16 Mo persistants, `mapBuffer` PERSISTENT|INVALIDATE_BUFFER|WRITE|EXPLICIT_FLUSH) et `GlBufferStreamer` (par region) de Sodium 0.8.12 : leur construction lancait `glOnly()` au `RenderRegionManager.<init>` -> crash a l'entree dans le monde.
