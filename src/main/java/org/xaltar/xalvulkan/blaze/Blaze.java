@@ -333,6 +333,14 @@ public final class Blaze {
         }
     }
 
+    /** Purge les caches de descriptor sets (texture/sampler/buffer detruit : handles recyclables). */
+    static void invalidateDescriptors() {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.invalidateDescriptors();
+        }
+    }
+
     /** Derniere etape enregistree par le backend (diagnostic). */
     public static String lastStep() {
         return lastStep;

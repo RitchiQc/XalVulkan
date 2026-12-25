@@ -115,6 +115,7 @@ final class BlazeSampler extends GpuSampler {
         VulkanContext context = Blaze.context();
         if (context != null) {
             context.waitIdle();
+            Blaze.invalidateDescriptors();
             vkDestroySampler(context.device(), handle, null);
         }
     }

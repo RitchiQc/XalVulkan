@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.81 (perf CPU : descripteurs persistants, snapshots d'uniformes et binds indexes economises)
+
+- **Cache de descriptor sets persistant par slot entre frames** : le pool de descripteurs n'est plus reinitialise a chaque frame ; les sets en cache sont conserves et reutilises tant que leurs ressources vivent (`sets/frame` 70 -> ~0 apres warm-up, `xal-shadowperf` : `sets=0 updDesc=0`). Invalidation explicite des caches + reset differe du pool sur destruction d'une image/vue (`forget`), d'un buffer (`forgetBuffer`/vue texel) ou d'un sampler (`Blaze.invalidateDescriptors`) ; reset aussi au-dela de 16384 sets alloues par slot.
+- **Allocation placeholder supprimee** : `pipelineStep` n'alloue plus un descriptor set via `descriptorSet()` avant le premier flush (`set=0`, le set vient de `cachedSet`).
+- **Cache de snapshot d'uniformes dans la chaine de passes fusionnees** : la liaison d'uniform garde generation/offset/taille du dernier snapshot (`long[6]`) ; si le meme buffer/tranche/generation est relu (Projection, Fog, Lighting... par draw), le snapshot et le rebind sont sautes (`changed=false`).
+- **Uploads d'index identiques** : si un buffer d'index (<= 64 Kio) recoit exactement les memes octets que l'ecriture precedente de la frame, l'ombre et l'offset existants sont reutilises (`ByteBuffer.mismatch`) : le `vkCmdBindIndexBuffer` est saute quand l'etat est herite d'une passe fusionnee.
+- **`vkCmdBindVertexBuffers`** passe par `nvkCmdBindVertexBuffers` avec une zone native statique (plus de wrapper `LongBuffer` par bind).
 ## 0.19.80 (perf : fusion des render passes consecutives + ecriture directe ombree des buffers)
 
 - **Fusion des render passes consecutives** : `BlazePass.close()` laisse la VkRenderPass ouverte (`VkBlazeEncoder.deferredPass`) ; la `createRenderPass` suivante sur la **meme cible** (memes image/vues couleur et profondeur, formats, dimensions, sans clear) est fusionnee dans la meme instance Vulkan (etat lie herite : pipeline, descriptor sets, vertex/index, viewport ; scissor remis plein cadre). La passe n'est reellement terminee (`vkCmdEndRenderPass`, `gpuEndPass`, `endRenderPass`/uploads differes) qu'a la premiere commande incompatible, commande hors passe (`frame()`), clear, rendu externe, fin de frame/present/soumission. Une frame de lobby charge (85 passes logiques dont 29 `entity_translucent`) passe a ~1 instance par groupe cible : GPU `entity_translucent` 201 us -> quelques us, `passTotUs` en forte baisse, moins de transitions/barrieres.

@@ -75,8 +75,9 @@ final class BlazePass implements RenderPass {
     private int scissorY;
     private int scissorW;
     private int scissorH;
-    private static final LongBuffer BIND_HANDLES = org.lwjgl.BufferUtils.createLongBuffer(1);
-    private static final LongBuffer BIND_OFFSETS = org.lwjgl.BufferUtils.createLongBuffer(1);
+    /** Zone native (handle + offset) pour nvkCmdBindVertexBuffers : evite les verifications LongBuffer. */
+    private static final long BIND_RAW = org.lwjgl.system.MemoryUtil.nmemAllocChecked(16L);
+    private static final long BIND_RAW_OFFSETS = BIND_RAW + 8L;
     private boolean vertexBound;
     private int vertexSlot;
     private long vertexHandle;
@@ -183,7 +184,7 @@ final class BlazePass implements RenderPass {
             return;
         }
         pipeline = next;
-        set = enc.descriptorSet(pipeline);
+        set = NO_RESET_SETS ? enc.descriptorSet(pipeline) : 0L;
         dirty = true;
         bound = false;
         if (Blaze.traceEnabled()) {
@@ -289,7 +290,7 @@ final class BlazePass implements RenderPass {
         }
         long[] slot = uniforms.get(name);
         if (slot == null) {
-            slot = new long[3];
+            slot = new long[6];
             uniforms.put(name, slot);
         }
         boolean changed = true;
@@ -299,7 +300,17 @@ final class BlazePass implements RenderPass {
             slot[1] = slice.offset();
             slot[2] = slice.length();
         } else if (enc.cpuWritten(buffer)) {
-            enc.snapshotUniformInto(buffer, slice.offset(), slice.length(), slot);
+            long gen = buffer.cpuGeneration;
+            long off = slice.offset();
+            long len = slice.length();
+            if (slot[3] == gen && slot[4] == off && slot[5] == len) {
+                changed = false;
+            } else {
+                enc.snapshotUniformInto(buffer, off, len, slot);
+                slot[3] = gen;
+                slot[4] = off;
+                slot[5] = len;
+            }
         } else {
             // ecrit via l'arene de staging (copie GPU ordonnee dans le CB) ou inchange : liaison directe, zero copie
             changed = slot[0] != buffer.buffer || slot[1] != slice.offset() || slot[2] != slice.length();
@@ -459,9 +470,9 @@ final class BlazePass implements RenderPass {
         vertexSlot = slot;
         vertexHandle = handle;
         vertexOffset = offset;
-        BIND_HANDLES.put(0, handle);
-        BIND_OFFSETS.put(0, offset);
-        vkCmdBindVertexBuffers(cmd, slot, BIND_HANDLES, BIND_OFFSETS);
+        org.lwjgl.system.MemoryUtil.memPutLong(BIND_RAW, handle);
+        org.lwjgl.system.MemoryUtil.memPutLong(BIND_RAW_OFFSETS, offset);
+        nvkCmdBindVertexBuffers(cmd, slot, 1, BIND_RAW, BIND_RAW_OFFSETS);
         if (bindTrace++ < 6) {
             Blaze.trace("bind vertex slot " + slot + " stride-size " + blaze.size());
         }

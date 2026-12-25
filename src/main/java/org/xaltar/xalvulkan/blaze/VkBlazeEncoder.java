@@ -541,6 +541,8 @@ final class VkBlazeEncoder implements CommandEncoder {
         long snapshotCursor;
         java.nio.ByteBuffer snapshotDst;
         int shadowEpoch;
+        boolean descriptorStale;
+        int setsAllocated;
         final List<AutoCloseable> graveyard = new ArrayList<>();
         final List<Runnable> pendingDestroy = new ArrayList<>();
         boolean submitted;
@@ -712,9 +714,13 @@ final class VkBlazeEncoder implements CommandEncoder {
         setsThisFrame = 0;
         drawsThisFrame = 0;
         passesThisFrame = 0;
-        BlazeResources.check(vkResetDescriptorPool(vk, slot.descriptorPool, 0), "vkResetDescriptorPool (blaze)");
-        slot.descriptorSets.clear();
-        slot.setCache.clear();
+        if (slot.descriptorStale || slot.setsAllocated >= 16384) {
+            BlazeResources.check(vkResetDescriptorPool(vk, slot.descriptorPool, 0), "vkResetDescriptorPool (blaze)");
+            slot.descriptorSets.clear();
+            slot.setCache.clear();
+            slot.descriptorStale = false;
+            slot.setsAllocated = 0;
+        }
     }
 
     /** Libere les ressources differees par slot (apres attente de son fence). */
@@ -1051,6 +1057,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         layouts.remove(handle);
         layoutAspects.remove(handle);
+        invalidateDescriptors();
         if (!framebuffers.isEmpty() || !attachmentViews.isEmpty()) {
             List<Long> fbs = new ArrayList<>(framebuffers.values());
             List<Long> views = new ArrayList<>(attachmentViews.values());
@@ -1336,6 +1343,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             }
             BlazeResources.check(result, "vkAllocateDescriptorSets (blaze)");
             setsThisFrame++;
+            slot.setsAllocated++;
             Prof.sumSets++;
             return out.get(0);
         }
@@ -1354,6 +1362,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             LongBuffer out = stack.mallocLong(1);
             BlazeResources.check(vkAllocateDescriptorSets(vk, info, out), "vkAllocateDescriptorSets (blaze)");
             slot.descriptorSets.put(pipeline.handle(), out.get(0));
+            slot.setsAllocated++;
             return out.get(0);
         }
     }
@@ -1476,6 +1485,15 @@ final class VkBlazeEncoder implements CommandEncoder {
         Long view = texelViews.remove(buffer);
         if (view != null) {
             vkDestroyBufferView(vk, view, null);
+        }
+        invalidateDescriptors();
+    }
+
+    /** Purge les caches de descriptor sets (ressource detruite : les handles peuvent etre recycles). */
+    void invalidateDescriptors() {
+        for (FrameSlot slot : slots) {
+            slot.setCache.clear();
+            slot.descriptorStale = true;
         }
     }
 
@@ -1790,6 +1808,8 @@ final class VkBlazeEncoder implements CommandEncoder {
                 slot.pendingDestroy.clear();
             }
             slot.shadowEpoch = 0;
+            slot.descriptorStale = false;
+            slot.setsAllocated = 0;
             slot.descriptorSets.clear();
             slot.setCache.clear();
             if (slot.staging != null) {
@@ -2522,6 +2542,15 @@ final class VkBlazeEncoder implements CommandEncoder {
             return false;
         }
         FrameSlot slot = slots[slotIndex];
+        if (length <= 65536 && (buffer.usage() & BlazeState.BUFFER_INDEX) != 0
+                && (buffer.usage() & BlazeState.BUFFER_VERTEX) == 0
+                && buffer.shadowEpoch[slotIndex] == slot.shadowEpoch
+                && buffer.shadowGen[slotIndex] == buffer.cpuGeneration && buffer.shadowHandle[slotIndex] != 0L
+                && sameBytes(buffer, length, data)) {
+            // Index identique a l'ecriture precedente de la frame : meme ombre, le bind sera saute si herite.
+            buffer.cpuWrittenEpoch = cpuWrittenEpoch;
+            return true;
+        }
         long need = ((long) length + 255L) & ~255L;
         long aligned = snapshotArenaAlloc(slot, need);
         if (aligned < 0L) {
@@ -2549,6 +2578,21 @@ final class VkBlazeEncoder implements CommandEncoder {
         buffer.shadowHandle[slotIndex] = slot.uniformSnapshot.buffer;
         buffer.shadowOffset[slotIndex] = aligned;
         return true;
+    }
+
+    private static boolean sameBytes(BlazeResources.BlazeBuffer buffer, int length, ByteBuffer data) {
+        ByteBuffer existing = buffer.copyView();
+        if (existing.capacity() < length) {
+            return false;
+        }
+        existing.limit(length);
+        existing.position(0);
+        ByteBuffer src = data.duplicate();
+        if (src.remaining() < length) {
+            return false;
+        }
+        src.limit(src.position() + length);
+        return existing.mismatch(src) < 0;
     }
 
     private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;
