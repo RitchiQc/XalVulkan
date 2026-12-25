@@ -10,8 +10,11 @@ import org.xaltar.xalvulkan.vk.VulkanContext;
 
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.lwjgl.glfw.GLFW.glfwGetFramebufferSize;
 import static org.lwjgl.system.MemoryStack.stackPush;
@@ -22,6 +25,8 @@ import static org.lwjgl.vulkan.VK10.*;
 final class BlazePresenter implements AutoCloseable {
     private static final boolean NO_PRESENT = System.getenv("XALVULKAN_BLAZE_NOPRESENT") != null;
     private static final boolean DEBUG_READBACK = System.getenv("XALVULKAN_BLAZE_DEBUG_RB") != null;
+    /** Thread de presentation dedie (acquire/submit/present hors thread de rendu), -Dxalvulkan.blaze.presentThread=false pour l'ancien chemin. */
+    private static final boolean ASYNC = VkBlazeEncoder.PRESENT_THREAD;
     private static final String VERTEX = "#version 450\n"
             + "layout(location = 0) out vec2 vUv;\n"
             + "void main() {\n"
@@ -63,6 +68,41 @@ final class BlazePresenter implements AutoCloseable {
     private final VkRect2D.Buffer scissor = VkRect2D.calloc(1);
     private final VkRenderPassBeginInfo beginInfo = VkRenderPassBeginInfo.calloc()
             .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
+    private final Object workerLock = new Object();
+    private final ArrayDeque<Job> jobs = new ArrayDeque<>();
+    private Thread worker;
+    private volatile boolean workerStop;
+    private volatile boolean workerAborted;
+    private volatile boolean workerOutOfDate;
+    private volatile Throwable workerError;
+    private long workerPool;
+    private VkCommandBuffer[] workerCommands;
+    private long[] workerHandles;
+
+    /** Tache de presentation asynchrone : CB de scene deja clos + fence du slot, ou barriere de vidage. */
+    private static final class Job {
+        final int slot;
+        final long commandBuffer;
+        final long fence;
+        final long view;
+        final CountDownLatch barrier;
+
+        Job(int slot, long commandBuffer, long fence, long view) {
+            this.slot = slot;
+            this.commandBuffer = commandBuffer;
+            this.fence = fence;
+            this.view = view;
+            this.barrier = null;
+        }
+
+        Job(CountDownLatch barrier) {
+            this.slot = -1;
+            this.commandBuffer = 0L;
+            this.fence = 0L;
+            this.view = 0L;
+            this.barrier = barrier;
+        }
+    }
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
         this.enc = enc;
@@ -108,6 +148,15 @@ final class BlazePresenter implements AutoCloseable {
         }
     }
     void present(BlazeTextures.BlazeTextureView view) {
+        if (ASYNC) {
+            presentAsync(view);
+            return;
+        }
+        presentSync(view);
+    }
+
+    /** Presentation sur le thread de rendu (chemin historique, -Dxalvulkan.blaze.presentThread=false). */
+    private void presentSync(BlazeTextures.BlazeTextureView view) {
         enc.closeLingeringPass();
         Swapchain swapchain = ensureSwapchain();
         if (swapchain == null) {
@@ -249,6 +298,308 @@ final class BlazePresenter implements AutoCloseable {
         Blaze.markPresented();
     }
 
+    /**
+     * Presentation asynchrone : le thread de rendu cloture la frame (transition de la texture de sortie
+     * incluse) puis passe la main au thread "xalvulkan-present" qui acquiert l'image, enregistre le blit
+     * de presentation, soumet et presente — hors du thread de rendu.
+     */
+    private void presentAsync(BlazeTextures.BlazeTextureView view) {
+        Throwable error = workerError;
+        if (error != null) {
+            workerError = null;
+            throw new IllegalStateException("presentation Vulkan asynchrone en echec", error);
+        }
+        Swapchain swapchain = ensureSwapchain();
+        if (swapchain == null) {
+            return;
+        }
+        if (workerOutOfDate) {
+            workerOutOfDate = false;
+            rebuildForCurrentSize();
+            if (XalVulkan.vulkanSwapchain() == null) {
+                return;
+            }
+        }
+        VkBlazeEncoder.PresentTicket ticket = enc.finishForPresent(view);
+        startWorker();
+        synchronized (workerLock) {
+            jobs.addLast(new Job(ticket.slot(), ticket.commandBuffer(), ticket.fence(), view.view));
+            workerLock.notifyAll();
+        }
+        Blaze.markPresented();
+    }
+
+    private void startWorker() {
+        if (worker != null) {
+            return;
+        }
+        Thread thread = new Thread(this::workerLoop, "xalvulkan-present");
+        thread.setDaemon(true);
+        worker = thread;
+        thread.start();
+    }
+
+    /** Attend que tous les jobs deja en file soient traites par le thread de presentation. */
+    void quiesceWorker() {
+        Thread thread = worker;
+        if (thread == null || !thread.isAlive() || Thread.currentThread() == thread) {
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        synchronized (workerLock) {
+            if (workerStop) {
+                return;
+            }
+            jobs.addLast(new Job(latch));
+            workerLock.notifyAll();
+        }
+        try {
+            latch.await(2L, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Arrete le thread de presentation (abort = jette les jobs en file, utilise au repli OpenGL). */
+    private void stopWorker(boolean abort) {
+        Thread thread = worker;
+        if (thread == null) {
+            return;
+        }
+        synchronized (workerLock) {
+            workerStop = true;
+            if (abort) {
+                workerAborted = true;
+                for (Job pending : jobs) {
+                    if (pending.barrier != null) {
+                        pending.barrier.countDown();
+                    }
+                }
+                jobs.clear();
+            }
+            workerLock.notifyAll();
+        }
+        if (Thread.currentThread() != thread) {
+            try {
+                thread.join(2000L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        worker = null;
+        workerStop = false;
+    }
+
+    /** Repli d'urgence (Blaze.fail) : coupe la presentation Vulkan et attend l'inactivite du GPU. */
+    void abortWorker() {
+        stopWorker(true);
+        try {
+            synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+                vkDeviceWaitIdle(vk);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void workerLoop() {
+        while (true) {
+            Job job;
+            synchronized (workerLock) {
+                while (jobs.isEmpty() && !workerStop) {
+                    try {
+                        workerLock.wait();
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                if (jobs.isEmpty()) {
+                    if (workerStop) {
+                        return;
+                    }
+                    continue;
+                }
+                job = jobs.removeFirst();
+            }
+            if (job.barrier != null) {
+                job.barrier.countDown();
+                continue;
+            }
+            if (workerAborted) {
+                continue;
+            }
+            runJob(job);
+        }
+    }
+
+    private void runJob(Job job) {
+        long started = System.nanoTime();
+        boolean submitted = false;
+        try {
+            Swapchain swapchain = XalVulkan.vulkanSwapchain();
+            if (swapchain == null) {
+                submitFenceOnly(job);
+                return;
+            }
+            if (cachedSwapchain != swapchain.handle()) {
+                destroySwapchainCachesUnsafe();
+                cachedSwapchain = swapchain.handle();
+            }
+            long acquireSemaphore = imageAvailableFor(job.slot);
+            int index;
+            try (MemoryStack stack = stackPush()) {
+                IntBuffer out = stack.mallocInt(1);
+                long startedAcquire = System.nanoTime();
+                int result;
+                while (true) {
+                    result = vkAcquireNextImageKHR(vk, swapchain.handle(), 500_000_000L, acquireSemaphore,
+                            VK_NULL_HANDLE, out);
+                    if (result != VK_TIMEOUT) {
+                        break;
+                    }
+                    java.util.concurrent.locks.LockSupport.parkNanos(50_000L);
+                }
+                VkBlazeEncoder.profAcquire(System.nanoTime() - startedAcquire);
+                if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+                    workerOutOfDate = true;
+                    submitFenceOnly(job);
+                    return;
+                }
+                if (result == VK_SUBOPTIMAL_KHR) {
+                    workerOutOfDate = true;
+                } else if (result != VK_SUCCESS) {
+                    throw new IllegalStateException("vkAcquireNextImageKHR a echoue (VkResult " + result + ")");
+                }
+                index = out.get(0);
+            }
+            long image = swapchain.images()[index];
+            int format = swapchain.format();
+            int width = swapchain.width();
+            int height = swapchain.height();
+            ensurePipeline(format);
+            if (presentedView != job.view) {
+                presentedView = job.view;
+                updateDescriptor(job.view);
+            }
+            long framebuffer = framebuffer(image, format, width, height);
+            VkCommandBuffer blit = workerCommand(job.slot);
+            recordBlit(blit, framebuffer, width, height);
+            long presentSemaphore = renderFinishedFor(image);
+            long startedSubmit = System.nanoTime();
+            synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+                int submitResult;
+                try (MemoryStack stack = stackPush()) {
+                    VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                            .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                            .pWaitSemaphores(stack.longs(acquireSemaphore))
+                            .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
+                            .pCommandBuffers(stack.pointers(job.commandBuffer, workerHandles[job.slot]))
+                            .pSignalSemaphores(stack.longs(presentSemaphore));
+                    submitResult = vkQueueSubmit(context.graphicsQueue(), submit, job.fence);
+                }
+                VkBlazeEncoder.profSubmit(System.nanoTime() - startedSubmit);
+                if (submitResult != VK_SUCCESS) {
+                    throw new IllegalStateException("vkQueueSubmit (blaze present) a echoue (VkResult "
+                            + submitResult + ")");
+                }
+                submitted = true;
+                long startedPresent = System.nanoTime();
+                int presentResult;
+                try (MemoryStack stack = stackPush()) {
+                    VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
+                            .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR)
+                            .pWaitSemaphores(stack.longs(presentSemaphore))
+                            .swapchainCount(1).pSwapchains(stack.longs(swapchain.handle()))
+                            .pImageIndices(stack.ints(index));
+                    presentResult = vkQueuePresentKHR(context.graphicsQueue(), presentInfo);
+                }
+                VkBlazeEncoder.profPresentKhr(System.nanoTime() - startedPresent);
+                if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
+                    workerOutOfDate = true;
+                } else if (presentResult != VK_SUCCESS) {
+                    throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + presentResult + ")");
+                }
+            }
+        } catch (Throwable error) {
+            workerError = error;
+            if (!submitted) {
+                try {
+                    submitFenceOnly(job);
+                } catch (Throwable ignored) {
+                }
+            }
+        } finally {
+            VkBlazeEncoder.profPresentThread(System.nanoTime() - started);
+        }
+    }
+
+    /** Soumet une liste vide avec le fence du slot : le thread de rendu ne reste pas bloque sur un job abandonne. */
+    private void submitFenceOnly(Job job) {
+        synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+            try (MemoryStack stack = stackPush()) {
+                VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+                int result = vkQueueSubmit(context.graphicsQueue(), submit, job.fence);
+                if (result != VK_SUCCESS) {
+                    throw new IllegalStateException("vkQueueSubmit (fence seule) a echoue (VkResult " + result + ")");
+                }
+            }
+        }
+    }
+
+    private VkCommandBuffer workerCommand(int slot) {
+        if (workerCommands == null) {
+            try (MemoryStack stack = stackPush()) {
+                LongBuffer out = stack.mallocLong(1);
+                VkCommandPoolCreateInfo poolInfo = VkCommandPoolCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
+                        .flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
+                        .queueFamilyIndex(context.graphicsFamily());
+                BlazeResources.check(vkCreateCommandPool(vk, poolInfo, null, out),
+                        "vkCreateCommandPool (blaze present)");
+                workerPool = out.get(0);
+                int count = VkBlazeEncoder.SLOTS;
+                VkCommandBufferAllocateInfo allocate = VkCommandBufferAllocateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
+                        .commandPool(workerPool).level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+                        .commandBufferCount(count);
+                PointerBuffer pointers = stack.mallocPointer(count);
+                BlazeResources.check(vkAllocateCommandBuffers(vk, allocate, pointers),
+                        "vkAllocateCommandBuffers (blaze present)");
+                VkCommandBuffer[] commands = new VkCommandBuffer[count];
+                long[] handles = new long[count];
+                for (int i = 0; i < count; i++) {
+                    handles[i] = pointers.get(i);
+                    commands[i] = new VkCommandBuffer(handles[i], vk);
+                }
+                workerCommands = commands;
+                workerHandles = handles;
+            }
+        }
+        return workerCommands[slot];
+    }
+
+    private void recordBlit(VkCommandBuffer blit, long framebuffer, int width, int height) {
+        BlazeResources.check(vkResetCommandBuffer(blit, 0), "vkResetCommandBuffer (blaze present)");
+        try (MemoryStack stack = stackPush()) {
+            BlazeResources.check(vkBeginCommandBuffer(blit, VkCommandBufferBeginInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer (blaze present)");
+        }
+        beginInfo.renderPass(renderPass).framebuffer(framebuffer);
+        beginInfo.renderArea(a -> a.offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height)));
+        vkCmdBeginRenderPass(blit, beginInfo, VK_SUBPASS_CONTENTS_INLINE);
+        viewport.get(0).x(0f).y(0f).width(width).height(height).minDepth(0f).maxDepth(1f);
+        vkCmdSetViewport(blit, 0, viewport);
+        scissor.get(0).offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height));
+        vkCmdSetScissor(blit, 0, scissor);
+        vkCmdBindPipeline(blit, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        try (MemoryStack stack = stackPush()) {
+            vkCmdBindDescriptorSets(blit, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
+                    stack.longs(descriptorSet), null);
+        }
+        vkCmdDraw(blit, 3, 1, 0, 0);
+        vkCmdEndRenderPass(blit);
+        BlazeResources.check(vkEndCommandBuffer(blit), "vkEndCommandBuffer (blaze present)");
+    }
+
     private Swapchain ensureSwapchain() {
         Swapchain current = XalVulkan.vulkanSwapchain();
         long window = XalVulkan.glfwWindowHandle();
@@ -305,9 +656,17 @@ final class BlazePresenter implements AutoCloseable {
         return XalVulkan.vulkanSwapchain();
     }
 
-    /** Detruit nos vues/framebuffers/semaphores lies a la swapchain (apres attente du GPU). */
+    /** Detruit nos vues/framebuffers/semaphores lies a la swapchain (apres vidage du thread de presentation et attente du GPU). */
     private void destroySwapchainCaches() {
-        BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (resize)");
+        quiesceWorker();
+        destroySwapchainCachesUnsafe();
+    }
+
+    /** Detruit les caches lies a la swapchain sans vider le thread de presentation (appelant deja quiescent). */
+    private void destroySwapchainCachesUnsafe() {
+        synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+            BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (resize)");
+        }
         for (long semaphore : renderFinishedByImage.values()) {
             vkDestroySemaphore(vk, semaphore, null);
         }
@@ -325,7 +684,8 @@ final class BlazePresenter implements AutoCloseable {
 
     /** Appele par XalVulkan avant de detruire la swapchain (chemin externe) : libere nos ressources liees. */
     void destroySwapchainCachesNow() {
-        destroySwapchainCaches();
+        quiesceWorker();
+        destroySwapchainCachesUnsafe();
         cachedSwapchain = 0L;
     }
     private void ensurePipeline(int format) {
@@ -333,7 +693,9 @@ final class BlazePresenter implements AutoCloseable {
             return;
         }
         try (MemoryStack stack = stackPush()) {
-            vkDeviceWaitIdle(vk);
+            synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+                vkDeviceWaitIdle(vk);
+            }
             for (long framebuffer : framebuffers.values()) {
                 vkDestroyFramebuffer(vk, framebuffer, null);
             }
@@ -515,7 +877,16 @@ final class BlazePresenter implements AutoCloseable {
 
     @Override
     public void close() {
-        vkDeviceWaitIdle(vk);
+        stopWorker(false);
+        synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+            vkDeviceWaitIdle(vk);
+        }
+        if (workerPool != 0L) {
+            vkDestroyCommandPool(vk, workerPool, null);
+            workerPool = 0L;
+            workerCommands = null;
+            workerHandles = null;
+        }
         for (long framebuffer : framebuffers.values()) {
             vkDestroyFramebuffer(vk, framebuffer, null);
         }

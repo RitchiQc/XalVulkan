@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.74 (perf CPU : présentation asynchrone sur thread dédié)
+
+- **Thread de présentation `xalvulkan-present`** : l'acquisition d'image, l'enregistrement du blit de présentation, `vkQueueSubmit` et `vkQueuePresentKHR` sortent du thread de rendu. Le thread de rendu clôture son CB de scène (transition de la sortie vers `SHADER_READ_ONLY_OPTIMAL` incluse) puis transmet un `PresentTicket` (slot, CB, fence) ; le thread de présentation acquiert l'image, enregistre un CB de blit dédié (pool de commandes propre), soumet `[CB scène, CB blit]` (fence = fence du slot) et présente. Objectif : retirer du thread critique les ~175 µs/frame de `presentCallUs` (`acquire 54 + submit 35 + khr 78`).
+- **Synchronisation** : `QUEUE_LOCK` sérialise tous les accès hôte à la queue (soumissions du jeu, `vkQueueWaitIdle`, `vkDeviceWaitIdle`, soumissions/présent du thread de présentation) ; fence par slot inchangé (le thread de rendu n'attend un slot qu'à sa réutilisation) ; sémaphores `imageAvailable` par slot et `renderFinished` par image de swapchain ; échec d'un job -> soumission vide avec le fence du slot pour ne jamais bloquer le thread de rendu.
+- **Redimensionnement / arrêt** : le thread de rendu reste seul à interroger GLFW et à reconstruire la swapchain (`quiesceWorker()` vide la file avant de détruire les caches) ; `OUT_OF_DATE`/`SUBOPTIMAL` détectés par le thread de présentation déclenchent la reconstruction au présent suivant ; `Blaze.fail` arrête le thread (`abortWorker`) avant le retour OpenGL.
+- **Diagnostic** : `presentThreadUs` dans `xal-perf.txt` (temps du thread de présentation par frame) en plus de `presentCallUs` (désormais coût de la passation, quelques µs) ; `acquireUs`/`submitUs`/`khrUs` accumulés depuis le thread de présentation.
+- **Opt-out** : `-Dxalvulkan.blaze.presentThread=false` (ou `XALVULKAN_BLAZE_PRESENTTHREAD=false`) revient à la présentation synchrone.
+- **Attentes de fence robustes** : `vkWaitForFences` boucle sur `VK_TIMEOUT` avec un timeout fini (500 ms) au lieu d'`UINT64_MAX` — le pilote AMD Windows renvoie `VK_TIMEOUT` immédiat quand le fence n'est pas encore soumis (cas nouveau en présentation asynchrone, où le thread de rendu peut attendre un slot que le worker n'a pas encore soumis) ; `vkAcquireNextImageKHR` est traité de la même façon.
+- **Anneau de diagnostic** : les chaînes de `ring(...)` (transitions, passes, soumission) ne sont plus construites par frame sauf si `XALVULKAN_BLAZE_RING` ou `XALVULKAN_BLAZE_TRACE` est défini.
+
 ## 0.19.73 (perf CPU : images swapchain 3, binds/push constants Sodium persistants, structures present reutilisees, lockWaitUs)
 
 - **Swapchain** : nombre d'images par defaut porte a `minImageCount + 3` (au lieu de +2), apres mesure `images=3` -> `msFrame=0.67` contre `0.69` (`acquireUs` 104 -> 84) ; toujours surchargeable via `-Dxalvulkan.blaze.images=1..4`.

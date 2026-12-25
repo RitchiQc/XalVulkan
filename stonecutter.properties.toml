@@ -1,6 +1,6 @@
 mod.name = "XalVulkan"
 mod.id = "xalvulkan"
-mod.version = "0.19.73"
+mod.version = "0.19.74"
 mod.group = "org.xaltar"
 
 deps.fabric_loader = "0.20.1"

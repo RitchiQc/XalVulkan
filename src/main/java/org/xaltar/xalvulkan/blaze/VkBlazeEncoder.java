@@ -19,6 +19,42 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Encodeur Blaze3D Vulkan : un command buffer primaire par frame, soumis a presentTexture (swapchain XalVulkan). Layouts suivis par image, cache render passes / framebuffers / sets, uploads staging, mipmaps, copies, captures. */
 final class VkBlazeEncoder implements CommandEncoder {
+    /** Presentation asynchrone (thread dedie "xalvulkan-present") : acquire/submit/present hors thread de rendu. */
+    static final boolean PRESENT_THREAD = presentThreadEnabled();
+    /** Serialise les acces hote a la queue (soumissions du jeu et du thread de presentation). */
+    static final Object QUEUE_LOCK = new Object();
+    /** Anneau de diagnostic (xal-blaze-ring.txt en cas de device lost) : chaines construites seulement si actif. */
+    static final boolean RING_ENABLED = System.getenv("XALVULKAN_BLAZE_RING") != null || Blaze.traceEnabled();
+
+    private static boolean presentThreadEnabled() {
+        String value = System.getProperty("xalvulkan.blaze.presentThread");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_BLAZE_PRESENTTHREAD");
+        }
+        if (value == null) {
+            return true;
+        }
+        String trimmed = value.trim();
+        return !(trimmed.equalsIgnoreCase("false") || trimmed.equalsIgnoreCase("off")
+                || trimmed.equalsIgnoreCase("no") || trimmed.equals("0"));
+    }
+
+    static void profAcquire(long ns) {
+        Prof.addAcquire(ns);
+    }
+
+    static void profSubmit(long ns) {
+        Prof.addSubmit(ns);
+    }
+
+    static void profPresentKhr(long ns) {
+        Prof.addPresentKhr(ns);
+    }
+
+    static void profPresentThread(long ns) {
+        Prof.addPresentThread(ns);
+    }
+
     static final boolean SUBMIT_EACH = System.getenv("XALVULKAN_BLAZE_SUBMIT_EACH") != null;
     private static final boolean NO_PASS = System.getenv("XALVULKAN_BLAZE_NOPASS") != null;
     private static final boolean NO_LOAD = System.getenv("XALVULKAN_BLAZE_NOLOAD") != null;
@@ -95,6 +131,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         static final long[] SODIUM_DRAWS = new long[3];
         static final long[] SODIUM_INDICES = new long[3];
         static long frameCpuNs, presentCallNs;
+        static long asyncPresentNs;
         static long gpuTotalNs, gpuPassN;
         static final Map<String, Long> gpuLabelNs = new java.util.concurrent.ConcurrentHashMap<>();
         static final Map<String, Long> gpuLabelCount = new java.util.concurrent.ConcurrentHashMap<>();
@@ -136,7 +173,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             java.util.Arrays.fill(SODIUM_REGIONS, 0L);
             java.util.Arrays.fill(SODIUM_DRAWS, 0L);
             java.util.Arrays.fill(SODIUM_INDICES, 0L);
-            frameCpuNs = presentCallNs = 0L;
+            frameCpuNs = presentCallNs = asyncPresentNs = 0L;
             gpuTotalNs = gpuPassN = 0L;
             gpuLabelNs.clear();
             gpuLabelCount.clear();
@@ -150,6 +187,23 @@ final class VkBlazeEncoder implements CommandEncoder {
 
         private static String f(long ns, long n) {
             return String.valueOf(n == 0L ? 0L : Math.round(ns / 1000.0 / n));
+        }
+
+        static synchronized void addAcquire(long ns) {
+            acquireNs += ns;
+        }
+
+        static synchronized void addSubmit(long ns) {
+            submitNs += ns;
+            submitCount++;
+        }
+
+        static synchronized void addPresentKhr(long ns) {
+            khrNs += ns;
+        }
+
+        static synchronized void addPresentThread(long ns) {
+            asyncPresentNs += ns;
         }
 
         static void report() {
@@ -199,6 +253,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .append(" releaseUs=").append(f(releaseNs, frameCount))
                     .append(" frameCpuUs=").append(f(frameCpuNs, frameCount))
                     .append(" presentCallUs=").append(f(presentCallNs, frameCount))
+                    .append(" presentThreadUs=").append(f(asyncPresentNs, frameCount))
                     .append(" shadowTotUs=").append(f(shadowNs, frameCount))
                     .append(" uniformTotUs=").append(f(uniformNs, frameCount))
                     .append(" setTotUs=").append(f(setNs, frameCount))
@@ -390,6 +445,10 @@ final class VkBlazeEncoder implements CommandEncoder {
     private record FbKey(long renderPass, long colorView, long depthView, int width, int height) {
     }
 
+    /** Frame cloturee prete a etre presentee par le thread de presentation. */
+    record PresentTicket(int slot, long commandBuffer, long fence) {
+    }
+
     VkBlazeEncoder(VkBlazeDevice device, VulkanContext context) {
         this.device = device;
         this.context = context;
@@ -457,12 +516,30 @@ final class VkBlazeEncoder implements CommandEncoder {
         return slots[activeSlot].cmd;
     }
 
+    /**
+     * Attend un fence en bouclant sur VK_TIMEOUT : certains pilotes (AMD Windows) renvoient VK_TIMEOUT
+     * au lieu d'attendre avec UINT64_MAX ; en presentation asynchrone le fence peut aussi ne pas avoir
+     * encore ete soumis par le thread de presentation.
+     */
+    private void awaitFence(long fence, String call) {
+        while (true) {
+            int result = vkWaitForFences(vk, fence, true, 500_000_000L);
+            if (result == VK_SUCCESS) {
+                return;
+            }
+            if (result != VK_TIMEOUT) {
+                BlazeResources.check(result, call);
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(50_000L);
+        }
+    }
+
     private void openFrameLocked() {
         int next = lastSlot < 0 ? 0 : (lastSlot + 1) % SLOTS;
         FrameSlot slot = slots[next];
         if (slot.fencePending) {
             long pW = System.nanoTime();
-            BlazeResources.check(vkWaitForFences(vk, slot.fence, true, ~0L), "vkWaitForFences (blaze slot)");
+            awaitFence(slot.fence, "vkWaitForFences (blaze slot)");
             long waited = System.nanoTime() - pW;
             Prof.slotWaitNs += waited;
             Prof.slotOpenWaitNs += waited;
@@ -809,7 +886,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (old == newLayout) {
             return;
         }
-        ring("transition image " + image + " aspect " + aspect + " " + old + " -> " + newLayout);
+        if (RING_ENABLED) {
+            ring("transition image " + image + " aspect " + aspect + " " + old + " -> " + newLayout);
+        }
         barrier(image, aspect, old, newLayout, 0, VK_REMAINING_MIP_LEVELS);
         layouts.put(image, newLayout);
         layoutAspects.put(image, aspect);
@@ -823,8 +902,10 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Oublie une image/vue detruite (layout + framebuffers susceptibles de la referencer). */
     void forget(long handle) {
-        ring("forget image " + handle + " (caches framebuffers=" + framebuffers.size()
-                + " attachmentViews=" + attachmentViews.size() + ")");
+        if (RING_ENABLED) {
+            ring("forget image " + handle + " (caches framebuffers=" + framebuffers.size()
+                    + " attachmentViews=" + attachmentViews.size() + ")");
+        }
         layouts.remove(handle);
         layoutAspects.remove(handle);
         if (!framebuffers.isEmpty() || !attachmentViews.isEmpty()) {
@@ -1285,13 +1366,18 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Appele par XalVulkan juste avant de detruire la swapchain (resize) : vide la frame et libere nos caches lies. */
     void beforeSwapchainClose() {
+        if (presenter != null) {
+            presenter.quiesceWorker();
+        }
         lockFrame();
         try {
             closeLingeringPass();
             if (frameOpen && currentRenderPass == 0) {
                 submitAndWaitLocked();
             }
-            BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (avant swapchain)");
+            synchronized (QUEUE_LOCK) {
+                BlazeResources.check(vkDeviceWaitIdle(vk), "vkDeviceWaitIdle (avant swapchain)");
+            }
             cleanupAllSlotsAfterIdle();
             if (presenter != null) {
                 presenter.destroySwapchainCachesNow();
@@ -1313,7 +1399,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                 continue;
             }
             long pW = System.nanoTime();
-            BlazeResources.check(vkWaitForFences(vk, slot.fence, true, ~0L), "vkWaitForFences (upload)");
+            awaitFence(slot.fence, "vkWaitForFences (upload)");
             long waited = System.nanoTime() - pW;
             Prof.slotWaitNs += waited;
             Prof.uploadWaitNs += waited;
@@ -1345,22 +1431,30 @@ final class VkBlazeEncoder implements CommandEncoder {
         activeSlot = -1;
         pendingPasses = 0;
         long pT = System.nanoTime();
-        try (MemoryStack stack = stackPush()) {
-            VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(slot.commandHandle));
+        if (RING_ENABLED) {
             Blaze.trace("submitAndWait soumission (" + slot.graveyard.size() + " ressources)");
             ring("submit frame (" + slot.graveyard.size() + " ressources, frameOpen -> false)");
-            int submitResult = vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE);
-            if (submitResult != VK_SUCCESS) {
-                dumpRing("vkQueueSubmit resultat " + submitResult);
-                BlazeResources.check(submitResult, "vkQueueSubmit (blaze)");
-            }
-            Blaze.trace("submitAndWait ok");
         }
+        int submitResult;
+        synchronized (QUEUE_LOCK) {
+            try (MemoryStack stack = stackPush()) {
+                VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(slot.commandHandle));
+                submitResult = vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE);
+            }
+        }
+        if (submitResult != VK_SUCCESS) {
+            dumpRing("vkQueueSubmit resultat " + submitResult);
+            BlazeResources.check(submitResult, "vkQueueSubmit (blaze)");
+        }
+        Blaze.trace("submitAndWait ok");
         Prof.submitNs += System.nanoTime() - pT;
         Prof.submitCount++;
         long pW = System.nanoTime();
-        int waitResult = vkQueueWaitIdle(context.graphicsQueue());
+        int waitResult;
+        synchronized (QUEUE_LOCK) {
+            waitResult = vkQueueWaitIdle(context.graphicsQueue());
+        }
         Prof.waitIdleNs += System.nanoTime() - pW;
         if (waitResult != VK_SUCCESS) {
             ring("waitIdle resultat " + waitResult);
@@ -1666,10 +1760,12 @@ final class VkBlazeEncoder implements CommandEncoder {
             layouts.put(dt.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         }
         beginRenderPass(renderPass);
-        ring("pass " + width + "x" + height + " fmt " + ct.vkFormat + " depth " + depthFormat + " rp " + renderPass
-                + " fb " + fb + " colorView " + attachmentView(cv) + " depthView " + depthAttachment
-                + " colorImg " + ct.image + " depthImg " + (dt == null ? 0L : dt.image)
-                + " label " + ct.getLabel());
+        if (RING_ENABLED) {
+            ring("pass " + width + "x" + height + " fmt " + ct.vkFormat + " depth " + depthFormat + " rp " + renderPass
+                    + " fb " + fb + " colorView " + attachmentView(cv) + " depthView " + depthAttachment
+                    + " colorImg " + ct.image + " depthImg " + (dt == null ? 0L : dt.image)
+                    + " label " + ct.getLabel());
+        }
         if (System.getenv("XALVULKAN_BLAZE_DEBUGTRI") != null) {
             BlazeDebugTriangle.draw(buffer, renderPass, width, height);
         }
@@ -1680,7 +1776,9 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     @Override
     public void clearColorTexture(GpuTexture texture, int color) {
-        Blaze.trace("clear color " + texture.getLabel() + " " + Integer.toHexString(color));
+        if (RING_ENABLED) {
+            Blaze.trace("clear color " + texture.getLabel() + " " + Integer.toHexString(color));
+        }
         lockFrame();
         try {
             clearColorTextureLocked(texture, color);
@@ -2581,6 +2679,31 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /**
+     * Cloture la frame en cours pour le thread de presentation : ferme la passe eventuelle, transitionne
+     * la texture de sortie en lecture, termine le CB et marque le slot en vol (le fence sera soumis par
+     * le thread de presentation, ou signale par une soumission vide en cas d'echec).
+     */
+    PresentTicket finishForPresent(BlazeTextures.BlazeTextureView view) {
+        closeLingeringPass();
+        VkCommandBuffer cmd = frame();
+        transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze present)");
+        int index = activeSlot;
+        FrameSlot slot = slots[index];
+        PresentTicket ticket = new PresentTicket(index, slot.commandHandle, slot.fence);
+        markPresentedFrame(index);
+        return ticket;
+    }
+
+    /** Repli d'urgence (Blaze.fail) : arrete le thread de presentation et attend l'inactivite du GPU. */
+    void abortPresenter() {
+        BlazePresenter current = presenter;
+        if (current != null) {
+            current.abortWorker();
+        }
+    }
+
     @Override
     public void presentTexture(GpuTextureView texture) {
         lockFrame();
@@ -2703,7 +2826,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             presenter.close();
             presenter = null;
         }
-        vkDeviceWaitIdle(vk);
+        synchronized (QUEUE_LOCK) {
+            vkDeviceWaitIdle(vk);
+        }
         for (long framebuffer : framebuffers.values()) {
             vkDestroyFramebuffer(vk, framebuffer, null);
         }

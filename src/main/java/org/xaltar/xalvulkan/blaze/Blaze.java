@@ -374,6 +374,13 @@ public final class Blaze {
         failed = true;
         boolean wasActive = active;
         active = false;
+        VkBlazeEncoder currentEncoder = encoder;
+        if (currentEncoder != null) {
+            try {
+                currentEncoder.abortPresenter();
+            } catch (Throwable ignored) {
+            }
+        }
         LOG.warn("Blaze3D Vulkan interrompu, retour OpenGL : " + error);
         try {
             java.io.StringWriter sw = new java.io.StringWriter();
