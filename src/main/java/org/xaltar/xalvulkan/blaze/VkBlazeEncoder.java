@@ -89,12 +89,19 @@ final class VkBlazeEncoder implements CommandEncoder {
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private static final int PASS_BATCH = passBatch();
 
+    /** Nombre de render passes accumulees avant une soumission + attente synchrone (garde-fou des frames de bake d'atlas). */
+    private static final int DEFAULT_PASS_BATCH = 512;
+
+    /** -Dxalvulkan.blaze.passbatch=N (prioritaire) ou XALVULKAN_BLAZE_PASSBATCH : 512 par defaut (une frame de jeu en compte ~74). */
     private static int passBatch() {
-        String value = System.getenv("XALVULKAN_BLAZE_PASSBATCH");
+        String value = System.getProperty("xalvulkan.blaze.passbatch");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_BLAZE_PASSBATCH");
+        }
         try {
-            return value == null ? 64 : Math.max(1, Integer.parseInt(value.trim()));
+            return value == null ? DEFAULT_PASS_BATCH : Math.max(1, Integer.parseInt(value.trim()));
         } catch (NumberFormatException error) {
-            return 64;
+            return DEFAULT_PASS_BATCH;
         }
     }
 

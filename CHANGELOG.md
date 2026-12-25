@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.78 (perf CPU : plus de drain GPU en pleine frame)
+
+- **Soumission/attente synchrone `vkQueueWaitIdle` en pleine frame supprimee en jeu normal** : `passDone()` declenchait `submitAndWait()` des que `PASS_BATCH` (64) passes etaient atteintes dans la frame. Or une frame de jeu sur serveur charge (joueurs translucides, GUI, atlas, entites, Sodium) depasse 64 passes (~74) : chaque frame etait coupee en deux soumissions avec attente GPU complete au milieu (`waitIdleUs=366`, `cleanupUs=176`, `submits=2`, `waitPass=1/frame`) et le GPU restait inactif ensuite. `PASS_BATCH` par defaut porte a **512** ; le garde-fou reste actif pour les frames pathologiques de bake d'atlas (milliers de passes).
+- **Argument JVM** : `-Dxalvulkan.blaze.passbatch=N` (prioritaire) ou `XALVULKAN_BLAZE_PASSBATCH` (repli) pour ajuster le seuil ; le launcher n'a pas a definir de variable d'environnement.
 ## 0.19.77 (FIX icones des items enchantes dans l'inventaire ouvert, un objet enchante en main)
 
 - **Icones d'items enchantes invisibles** (inventaire ouvert + objet enchante tenu en main : les icones des items enchantes — inventaire, hotbar et liste d'items — disparaissaient) : cause dans le cache de descriptor sets de `VkBlazeEncoder`. Pour les UBO dynamiques, la cle du set (`cachedSet0`) ne contenait que la **taille** du binding, pas le **handle du buffer** : les buffers `Projection` (rendu monde / entite GUI du modele joueur / projection "items" du bake d'atlas) ont tous la meme taille, donc la passe `glint` (et `item_entity_translucent_cull`) de l'entite GUI dessinee par l'inventaire — qui tient l'item enchante — etait mise en cache puis reutilisee pour le bake de l'atlas avec le mauvais buffer `Projection` ; l'icone partait hors de sa cellule et la cellule restait vide. La cle inclut desormais `u[0]` (handle du buffer) en plus de `u[2]` (taille).
