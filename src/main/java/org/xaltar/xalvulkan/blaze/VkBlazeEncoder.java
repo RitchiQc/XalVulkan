@@ -146,6 +146,8 @@ final class VkBlazeEncoder implements CommandEncoder {
         static long bufCreated, itemClosed, cleanupCalls, waitsOnDestroy;
         static long slotWaitNs, sodiumNs, sodiumN, frameMaxNs;
         static long waitCalls, swCopy, swPass, swUpload, swPool, sodiumMerges, doubleEndSkip;
+        static long stageCopyOk, stageFailPass, stageFailArena, stageFailBounds;
+        static long sodiumFills, sodiumReuses;
         static long slotOpenWaitNs, uploadWaitNs, uploadWaits, lockWaitNs, lockWaitN;
         static final long[] SODIUM_REGIONS = new long[3];
         static final long[] SODIUM_DRAWS = new long[3];
@@ -191,6 +193,8 @@ final class VkBlazeEncoder implements CommandEncoder {
             slotOpenWaitNs = uploadWaitNs = uploadWaits = 0L;
             lockWaitNs = lockWaitN = 0L;
             waitCalls = swCopy = swPass = swUpload = swPool = sodiumMerges = doubleEndSkip = 0L;
+            stageCopyOk = stageFailPass = stageFailArena = stageFailBounds = 0L;
+            sodiumFills = sodiumReuses = 0L;
             java.util.Arrays.fill(SODIUM_REGIONS, 0L);
             java.util.Arrays.fill(SODIUM_DRAWS, 0L);
             java.util.Arrays.fill(SODIUM_INDICES, 0L);
@@ -243,6 +247,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .append(" drawUs=").append(f(drawNs, drawN)).append('x').append(drawN / Math.max(1L, frameCount))
                     .append(" writeUs=").append(f(writeNs, writeN)).append('x').append(writeN / Math.max(1L, frameCount))
                     .append(" staging=").append(stagingN / Math.max(1L, frameCount))
+                    .append(" stageCopy=").append(stageCopyOk).append('/').append(stageFailPass)
+                    .append('/').append(stageFailArena).append('/').append(stageFailBounds)
+                    .append(" sodCopy=").append(org.xaltar.xalvulkan.sodium.SodiumVkCommandList.copyCounters())
                     .append(" passUs=").append(f(passNs, passN)).append('x').append(passN / Math.max(1L, frameCount))
                     .append(" passes=").append(Math.round(sumPasses / fc)).append(" draws=").append(Math.round(sumDraws / fc))
                     .append(" sets=").append(Math.round(sumSets / fc)).append(" snaps=").append(Math.round(sumSnaps / fc))
@@ -299,7 +306,8 @@ final class VkBlazeEncoder implements CommandEncoder {
             if (SODIUM_REGIONS[0] + SODIUM_REGIONS[1] + SODIUM_REGIONS[2]
                     + SODIUM_INDICES[0] + SODIUM_INDICES[1] + SODIUM_INDICES[2] > 0L) {
                 String[] names = {"solid", "cutout", "translucent"};
-                StringBuilder sodium = new StringBuilder("window=").append(frameCount);
+                StringBuilder sodium = new StringBuilder("window=").append(frameCount)
+                        .append(" fills=").append(sodiumFills).append(" reuses=").append(sodiumReuses);
                 for (int i = 0; i < 3; i++) {
                     sodium.append(' ').append(names[i]).append("Regions=")
                             .append(String.format(java.util.Locale.ROOT, "%.1f", SODIUM_REGIONS[i] / fc))
@@ -2608,14 +2616,20 @@ final class VkBlazeEncoder implements CommandEncoder {
         try {
             closeLingeringPass();
             finalizeDeferredPassLocked();
-            if (currentRenderPass != 0 || source.view == null || destination.view == null || length <= 0
+            if (currentRenderPass != 0) {
+                Prof.stageFailPass++;
+                return false;
+            }
+            if (source.view == null || destination.view == null || length <= 0
                     || sourceOffset < 0L || destinationOffset < 0L
                     || sourceOffset + length > source.view.capacity()
                     || destinationOffset + length > destination.view.capacity()) {
+                Prof.stageFailBounds++;
                 return false;
             }
             long aligned = stagingAlloc(length);
             if (aligned < 0L) {
+                Prof.stageFailArena++;
                 return false;
             }
             FrameSlot slot = slots[activeSlot];
@@ -2645,6 +2659,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                         0, null, barrier, null);
             }
             Prof.stagingN++;
+            Prof.stageCopyOk++;
             destination.shadowGen[0] = -1L;
             destination.shadowGen[1] = -1L;
             destination.shadowGen[2] = -1L;

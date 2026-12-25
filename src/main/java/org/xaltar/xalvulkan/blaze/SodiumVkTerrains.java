@@ -94,6 +94,7 @@ public final class SodiumVkTerrains {
     private static final boolean NOFOG = debugFlag("xalvulkan.sodium.nofog", "XALVULKAN_SODIUM_NOFOG");
     private static final boolean NOTEX = debugFlag("xalvulkan.sodium.notex", "XALVULKAN_SODIUM_NOTEX");
     private static volatile boolean failed;
+    private static int uplogPasses;
 
     private static boolean debugFlag(String property, String env) {
         String value = System.getProperty(property);
@@ -217,6 +218,9 @@ public final class SodiumVkTerrains {
                 MultiDrawBatch batch = region.getCachedBatch(pass);
                 if (!batch.isFilled) {
                     filler.fill(batch, region, storage, list, camera, pass, faceCulling, indexedPass);
+                    VkBlazeEncoder.Prof.sodiumFills++;
+                } else {
+                    VkBlazeEncoder.Prof.sodiumReuses++;
                 }
                 if (batch.isEmpty()) {
                     continue;
@@ -266,6 +270,13 @@ public final class SodiumVkTerrains {
             VkBlazeEncoder.Prof.SODIUM_REGIONS[variant] += statRegions;
             VkBlazeEncoder.Prof.SODIUM_DRAWS[variant] += statDraws;
             VkBlazeEncoder.Prof.SODIUM_INDICES[variant] += statIndices;
+            if (BlazeVulkanBridge.uplogEnabled() && uplogPasses < 160) {
+                uplogPasses++;
+                BlazeVulkanBridge.uplog("pass variant=" + variant + " serial=" + serial + " slot=" + slotIndex
+                        + " regions=" + statRegions + " cmds=" + statDraws + " idx=" + statIndices
+                        + " fills=" + VkBlazeEncoder.Prof.sodiumFills
+                        + " reuses=" + VkBlazeEncoder.Prof.sodiumReuses);
+            }
         } catch (Throwable error) {
             encoder.closeLingeringPass();
             throw error;

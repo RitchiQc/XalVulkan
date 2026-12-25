@@ -266,6 +266,13 @@ final class BlazePipelines {
                         .cullMode(NO_CULL || String.valueOf(source.getLocation()).contains("animate_sprite")
                                 ? VK_CULL_MODE_NONE : BlazeState.cullMode(source.isCull()))
                         .frontFace(VK_FRONT_FACE_CLOCKWISE).lineWidth(1.0f);
+                float biasScale = source.getDepthBiasScaleFactor();
+                float biasConstant = source.getDepthBiasConstant();
+                if (biasScale != 0.0f || biasConstant != 0.0f) {
+                    raster.depthBiasEnable(true)
+                            .depthBiasSlopeFactor(biasScale)
+                            .depthBiasConstantFactor(biasConstant);
+                }
                 var multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
                         .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
@@ -299,6 +306,8 @@ final class BlazePipelines {
                     Blaze.trace("etats " + source.getLocation() + " cull " + raster.cullMode() + " front " + raster.frontFace()
                             + " depthTest " + depth.depthTestEnable() + " depthWrite " + depth.depthWriteEnable()
                             + " compare " + depth.depthCompareOp() + " blend " + attachment.get(0).blendEnable()
+                            + " bias " + raster.depthBiasEnable() + " " + raster.depthBiasSlopeFactor()
+                            + "/" + raster.depthBiasConstantFactor()
                             + " srcC " + attachment.get(0).srcColorBlendFactor() + " dstC " + attachment.get(0).dstColorBlendFactor()
                             + " topo " + assembly.topology() + " stride " + binding.get(0).stride()
                             + " attrs " + inputs.size() + " cwMask " + attachment.get(0).colorWriteMask());

@@ -24,8 +24,50 @@ import static org.lwjgl.vulkan.VK10.vkCmdDrawIndexedIndirect;
  */
 public final class BlazeVulkanBridge {
     private static final boolean STAGING_COPY = enabled("xalvulkan.blaze.stagingcopy", "XALVULKAN_BLAZE_STAGINGCOPY");
+    private static final boolean UPLOG = System.getProperty("xalvulkan.sodium.uplogtrace") != null
+            || System.getenv("XALVULKAN_SODIUM_UPLOGTRACE") != null;
+    private static final long UPLOG_START = System.nanoTime();
+    private static java.io.BufferedWriter uplogWriter;
+    private static int uplogCount;
 
     private BlazeVulkanBridge() {
+    }
+
+    /** Trace des uploads/copies Sodium (diagnostic ghost blocks) : -Dxalvulkan.sodium.uplogtrace. */
+    public static boolean uplogEnabled() {
+        return UPLOG;
+    }
+
+    public static synchronized void uplog(String message) {
+        if (!UPLOG || ++uplogCount > 300000) {
+            return;
+        }
+        try {
+            if (uplogWriter == null) {
+                java.nio.file.Path path = java.nio.file.Path.of(
+                        System.getProperty("java.io.tmpdir"), "xal-sodium-uplog.txt");
+                uplogWriter = java.nio.file.Files.newBufferedWriter(path,
+                        java.nio.charset.StandardCharsets.UTF_8,
+                        java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+            }
+            uplogWriter.write("[" + ((System.nanoTime() - UPLOG_START) / 1_000_000L) + "ms] " + message);
+            uplogWriter.newLine();
+            uplogWriter.flush();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Numero de frame Vulkan courante (diagnostic). */
+    public static int frameSerial() {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        return encoder == null ? -1 : encoder.frameSerial();
+    }
+
+    /** Slot Vulkan actif (diagnostic). */
+    public static int activeSlot() {
+        VkBlazeEncoder encoder = Blaze.encoder();
+        return encoder == null ? -1 : encoder.currentSlot();
     }
 
     private static boolean enabled(String property, String env) {

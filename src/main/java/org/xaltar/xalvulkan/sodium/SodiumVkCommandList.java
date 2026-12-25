@@ -119,20 +119,43 @@ public final class SodiumVkCommandList implements CommandList {
 
     @Override
     public void copyBufferSubData(GlBuffer src, GlBuffer dst, long readOffset, long writeOffset, long bytes) {
+        copyCalls++;
+        copyBytes += bytes;
         GpuBuffer source = buffer(src);
         GpuBuffer target = buffer(dst);
         ByteBuffer sv = source == null ? null : BlazeVulkanBridge.mappedView(source);
         ByteBuffer dv = target == null ? null : BlazeVulkanBridge.mappedView(target);
         if (sv == null || dv == null || bytes <= 0L || readOffset < 0L || writeOffset < 0L
                 || readOffset + bytes > sv.capacity() || writeOffset + bytes > dv.capacity()) {
+            copyDropped++;
+            BlazeVulkanBridge.uplog("copy DROP dstSize=" + (dv == null ? "null" : String.valueOf(dv.capacity()))
+                    + " write=" + writeOffset + " bytes=" + bytes
+                    + " sv=" + (sv == null ? "null" : String.valueOf(sv.capacity()))
+                    + " read=" + readOffset);
             return;
         }
         if (BlazeVulkanBridge.copyBuffer(source, readOffset, target, writeOffset, bytes)) {
+            copyStage++;
+            BlazeVulkanBridge.uplog("copy STAGE dstSize=" + dv.capacity() + " write=" + writeOffset
+                    + " bytes=" + bytes + " serial=" + BlazeVulkanBridge.frameSerial()
+                    + " slot=" + BlazeVulkanBridge.activeSlot());
             return;
         }
+        copyFallback++;
+        BlazeVulkanBridge.uplog("copy FALLBACK dstSize=" + dv.capacity() + " write=" + writeOffset
+                + " bytes=" + bytes + " serial=" + BlazeVulkanBridge.frameSerial()
+                + " slot=" + BlazeVulkanBridge.activeSlot());
         BlazeVulkanBridge.awaitUploadSafety();
         MemoryUtil.memCopy(MemoryUtil.memAddress(sv, (int) readOffset),
                 MemoryUtil.memAddress(dv, (int) writeOffset), bytes);
+    }
+
+    /** Statistiques de copies Sodium (diagnostic ghost blocks, lues par xal-perf). */
+    public static long copyCalls, copyStage, copyFallback, copyDropped, copyBytes;
+
+    public static String copyCounters() {
+        return copyStage + "/" + copyFallback + "/" + copyDropped + "x" + copyCalls
+                + "b" + (copyBytes >> 20);
     }
 
     @Override
