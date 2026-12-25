@@ -98,10 +98,34 @@ final class BlazeResources {
     private BlazeResources() {
     }
 
+    /** Perte du device logique (VK_ERROR_DEVICE_LOST) : erreur recuperable en recreant le device. */
+    static final class DeviceLostException extends IllegalStateException {
+        DeviceLostException(String message) {
+            super(message);
+        }
+    }
+
+    /** Exception appropriee pour un VkResult d'echec : DeviceLostException si le device est perdu. */
+    static IllegalStateException error(int result, String call) {
+        if (result == VK_ERROR_DEVICE_LOST) {
+            return new DeviceLostException(call + " a échoué (VkResult " + result + ")");
+        }
+        return new IllegalStateException(call + " a échoué (VkResult " + result + ")");
+    }
+
     static void check(int result, String call) {
         if (result != VK_SUCCESS) {
-            throw new IllegalStateException(call + " a échoué (VkResult " + result + ")");
+            throw error(result, call);
         }
+    }
+
+    static boolean isDeviceLost(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof DeviceLostException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean memoryTypesLogged;
@@ -203,11 +227,14 @@ final class BlazeResources {
 
     /** Buffer hôte visible/cohérent, mappé en permanence : écriture CPU directe. */
     static final class BlazeBuffer extends GpuBuffer {
-        final long buffer;
-        final long memory;
-        final ByteBuffer view;
+        private static final java.util.Set<BlazeBuffer> LIVE =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        long buffer;
+        long memory;
+        ByteBuffer view;
         private ByteBuffer copyView;
         private boolean closed;
+        private final boolean preferDeviceLocal;
         /** Generation des ecritures CPU (mapBuffer/copyToBuffer/repli) : invalide les ombres par slot. */
         long cpuGeneration;
 
@@ -228,19 +255,26 @@ final class BlazeResources {
         BlazeBuffer(VulkanContext context, int usage, long size, ByteBuffer upload, boolean preferDeviceLocal) {
             super(usage, size);
             VkBlazeEncoder.Prof.bufCreated++;
+            this.preferDeviceLocal = preferDeviceLocal;
             int index = ++bufferCount;
             Blaze.step("buffer #" + index + " " + size + " octets usage " + usage);
             if (index <= 40 || index % 100 == 0) {
                 LOG.info("Blaze3D Vulkan : buffer #" + index + " " + size + " octets usage " + usage
                         + (preferDeviceLocal ? " device-local" : " host"));
             }
+            allocate(context, upload);
+            LIVE.add(this);
+        }
+
+        /** Cree VkBuffer + memoire hote mappee (constructeur et recreation apres perte de device). */
+        private void allocate(VulkanContext context, ByteBuffer upload) {
             VkDevice device = context.device();
-            long bytes = Math.max(1L, size);
+            long bytes = Math.max(1L, size());
             try (MemoryStack stack = stackPush()) {
                 VkBufferCreateInfo info = VkBufferCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO)
                         .size(bytes)
-                        .usage(BlazeState.bufferUsage(usage) | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                        .usage(BlazeState.bufferUsage(usage()) | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
                         .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
                 LongBuffer out = stack.mallocLong(1);
                 check(vkCreateBuffer(device, info, null, out), "vkCreateBuffer (blaze)");
@@ -277,6 +311,17 @@ final class BlazeResources {
             }
         }
 
+        /** Recree le buffer (contenu perdu) apres recreation du device logique. */
+        private void recreate(VulkanContext context) {
+            copyView = null;
+            allocate(context, null);
+        }
+
+        /** Abandonne le buffer sans le detruire (device perdu ou buffer interne remplace). */
+        void abandon() {
+            closed = true;
+            LIVE.remove(this);
+        }
         @Override
         public boolean isClosed() {
             return closed;
@@ -288,6 +333,7 @@ final class BlazeResources {
         }
 
         void destroyNow() {
+            LIVE.remove(this);
             VulkanContext context = Blaze.context();
             if (context == null) {
                 return;
@@ -321,6 +367,28 @@ final class BlazeResources {
      * Comme VulkanMod, reponse immediate : nos copies (snapshots d'uniformes, arene de staging) sont
      * faites a l'enregistrement, donc le jeu peut reutiliser son buffer sans attendre le GPU.
      */
+    /** Recree tous les buffers vivants sur le nouveau device (contenu perdu) ; pools abandonnes. */
+    static void recreateAll(VulkanContext context) {
+        synchronized (RECYCLE_PENDING) {
+            RECYCLE_PENDING.clear();
+        }
+        synchronized (POOL) {
+            POOL.clear();
+            POOL_BYTES.set(0L);
+        }
+        for (BlazeBuffer buffer : new ArrayList<>(BlazeBuffer.LIVE)) {
+            if (buffer.isClosed()) {
+                BlazeBuffer.LIVE.remove(buffer);
+                continue;
+            }
+            try {
+                buffer.recreate(context);
+            } catch (Throwable error) {
+                BlazeBuffer.LIVE.remove(buffer);
+                LOG.warn("Blaze3D Vulkan : recreation buffer impossible : " + error);
+            }
+        }
+    }
     static final class BlazeFence implements GpuFence {
         BlazeFence(VulkanContext context) {
         }

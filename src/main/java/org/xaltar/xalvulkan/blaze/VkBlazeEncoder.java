@@ -24,7 +24,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Serialise les acces hote a la queue (soumissions du jeu et du thread de presentation). */
     static final Object QUEUE_LOCK = new Object();
     /** Anneau de diagnostic (xal-blaze-ring.txt en cas de device lost) : chaines construites seulement si actif. */
-    static final boolean RING_ENABLED = System.getenv("XALVULKAN_BLAZE_RING") != null || Blaze.traceEnabled();
+    static final boolean RING_ENABLED = true;
 
     private static boolean presentThreadEnabled() {
         String value = System.getProperty("xalvulkan.blaze.presentThread");
@@ -386,7 +386,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     private int presentCount;
     private final VkBlazeDevice device;
     private final VulkanContext context;
-    private final VkDevice vk;
+    private VkDevice vk;
     private final FrameSlot[] slots = new FrameSlot[SLOTS];
     private float gpuTimestampPeriodNs = 1f;
     private int activeSlot = -1;
@@ -468,44 +468,49 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         for (int i = 0; i < SLOTS; i++) {
             FrameSlot slot = new FrameSlot();
-            try (MemoryStack stack = stackPush()) {
-                VkCommandBufferAllocateInfo allocate = VkCommandBufferAllocateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
-                        .commandPool(context.commandPool())
-                        .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1);
-                PointerBuffer out = stack.mallocPointer(1);
-                BlazeResources.check(vkAllocateCommandBuffers(vk, allocate, out), "vkAllocateCommandBuffers (blaze)");
-                slot.cmd = new VkCommandBuffer(out.get(0), vk);
-                slot.commandHandle = out.get(0);
-                VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(4, stack);
-                sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(262144);
-                sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(393216);
-                sizes.get(2).type(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER).descriptorCount(16384);
-                sizes.get(3).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(393216);
-                VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(65536).pPoolSizes(sizes);
-                LongBuffer pool = stack.mallocLong(1);
-                BlazeResources.check(vkCreateDescriptorPool(vk, poolInfo, null, pool), "vkCreateDescriptorPool (blaze)");
-                slot.descriptorPool = pool.get(0);
-                VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
-                LongBuffer fenceOut = stack.mallocLong(1);
-                BlazeResources.check(vkCreateFence(vk, fenceInfo, null, fenceOut), "vkCreateFence (blaze)");
-                slot.fence = fenceOut.get(0);
-                if (GPU_TIME) {
-                    VkQueryPoolCreateInfo queryInfo = VkQueryPoolCreateInfo.calloc(stack)
-                            .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
-                            .queryType(VK_QUERY_TYPE_TIMESTAMP).queryCount(GPU_MAX_PASSES * 2);
-                    LongBuffer queryPoolOut = stack.mallocLong(1);
-                    BlazeResources.check(vkCreateQueryPool(vk, queryInfo, null, queryPoolOut),
-                            "vkCreateQueryPool (blaze gpu)");
-                    slot.queryPool = queryPoolOut.get(0);
-                }
-            }
+            allocateSlot(slot);
             slots[i] = slot;
         }
     }
 
+    /** Alloue CB, pool de descripteurs, fence et pool de requetes d'un slot sur le device courant. */
+    private void allocateSlot(FrameSlot slot) {
+        slot.queryPool = 0L;
+        try (MemoryStack stack = stackPush()) {
+            VkCommandBufferAllocateInfo allocate = VkCommandBufferAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
+                    .commandPool(context.commandPool())
+                    .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1);
+            PointerBuffer out = stack.mallocPointer(1);
+            BlazeResources.check(vkAllocateCommandBuffers(vk, allocate, out), "vkAllocateCommandBuffers (blaze)");
+            slot.cmd = new VkCommandBuffer(out.get(0), vk);
+            slot.commandHandle = out.get(0);
+            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(4, stack);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(262144);
+            sizes.get(1).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(393216);
+            sizes.get(2).type(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER).descriptorCount(16384);
+            sizes.get(3).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(393216);
+            VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO).maxSets(65536).pPoolSizes(sizes);
+            LongBuffer pool = stack.mallocLong(1);
+            BlazeResources.check(vkCreateDescriptorPool(vk, poolInfo, null, pool), "vkCreateDescriptorPool (blaze)");
+            slot.descriptorPool = pool.get(0);
+            VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+            LongBuffer fenceOut = stack.mallocLong(1);
+            BlazeResources.check(vkCreateFence(vk, fenceInfo, null, fenceOut), "vkCreateFence (blaze)");
+            slot.fence = fenceOut.get(0);
+            if (GPU_TIME) {
+                VkQueryPoolCreateInfo queryInfo = VkQueryPoolCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                        .queryType(VK_QUERY_TYPE_TIMESTAMP).queryCount(GPU_MAX_PASSES * 2);
+                LongBuffer queryPoolOut = stack.mallocLong(1);
+                BlazeResources.check(vkCreateQueryPool(vk, queryInfo, null, queryPoolOut),
+                        "vkCreateQueryPool (blaze gpu)");
+                slot.queryPool = queryPoolOut.get(0);
+            }
+        }
+    }
     VulkanContext context() {
         return context;
     }
@@ -1346,7 +1351,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Journal circulaire des dernieres commandes structurelles (diagnostic device lost). */
     void ring(String entry) {
         synchronized (ring) {
-            if (ring.size() >= 300) {
+            if (ring.size() >= 512) {
                 ring.removeFirst();
             }
             ring.addLast(entry);
@@ -1542,6 +1547,61 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /**
+     * Recree l'etat de l'encodeur apres recreation du device logique (VK_ERROR_DEVICE_LOST) : toutes les
+     * ressources de l'ancien device sont perdues, les caches sont abandonnes et les slots realloues.
+     */
+    void resetForNewDevice() {
+        vk = context.device();
+        frameOpen = false;
+        activeSlot = -1;
+        lastSlot = -1;
+        currentRenderPass = 0;
+        pendingPasses = 0;
+        lingeringPass = null;
+        lingeringColor = 0L;
+        lingeringDepth = 0L;
+        closed = false;
+        layouts.clear();
+        layoutAspects.clear();
+        renderPasses.clear();
+        framebuffers.clear();
+        attachmentViews.clear();
+        texelViews.clear();
+        deferredUploads.clear();
+        cpuWritten.clear();
+        dummySamplerTrace.clear();
+        presenter = null;
+        BlazePipelines.clear();
+        for (FrameSlot slot : slots) {
+            slot.fencePending = false;
+            slot.submitted = false;
+            slot.gpuOpenIndex = -1;
+            slot.gpuLabelCount = 0;
+            slot.gpuQueryCount = 0;
+            slot.graveyard.clear();
+            synchronized (slot.pendingDestroy) {
+                slot.pendingDestroy.clear();
+            }
+            slot.vertexShadow.clear();
+            slot.vertexShadowViews.clear();
+            slot.vertexShadowGen.clear();
+            slot.descriptorSets.clear();
+            slot.setCache.clear();
+            if (slot.staging != null) {
+                slot.staging.abandon();
+                slot.staging = null;
+            }
+            if (slot.uniformSnapshot != null) {
+                slot.uniformSnapshot.abandon();
+                slot.uniformSnapshot = null;
+            }
+            slot.snapshotDst = null;
+            slot.snapshotCursor = 0L;
+            slot.stagingCursor = 0L;
+            allocateSlot(slot);
+        }
+    }
     /** Fin de frame apres soumission de la presentation : le slot reste en vol jusqu'a son fence. */
     void markPresentedFrame(int slot) {
         closeLingeringPass();
@@ -2777,6 +2837,14 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /** Abandonne le presente apres perte du device (thread de presentation arrete, aucune destruction Vulkan). */
+    void dropPresenterForDeviceLost() {
+        BlazePresenter current = presenter;
+        if (current != null) {
+            current.abandonForDeviceLost();
+        }
+        presenter = null;
+    }
     @Override
     public void presentTexture(GpuTextureView texture) {
         lockFrame();
@@ -2836,7 +2904,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (presentCount++ == 0) {
             LOG.info("Blaze3D Vulkan : premiere presentation");
         }
-        if (!(texture instanceof BlazeTextures.BlazeTextureView view)) {
+        if (FAKE_LOST > 0 && presentCount == FAKE_LOST) {
+            throw new BlazeResources.DeviceLostException("perte de device simulee (test, frame " + FAKE_LOST + ")");
+        }        if (!(texture instanceof BlazeTextures.BlazeTextureView view)) {
             throw new IllegalArgumentException("vue etrangere au backend Vulkan");
         }
         if (presenter == null) {
@@ -2857,7 +2927,20 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
-    private static final boolean RESIZE_TEST = System.getenv("XALVULKAN_BLAZE_RESIZETEST") != null;
+    /** Test : simule une perte de device a la frame N (-Dxalvulkan.blaze.fakelost=N ou XALVULKAN_BLAZE_FAKELOST). */
+    private static final int FAKE_LOST = fakeLost();
+
+    private static int fakeLost() {
+        String value = System.getProperty("xalvulkan.blaze.fakelost");
+        if (value == null) {
+            value = System.getenv("XALVULKAN_BLAZE_FAKELOST");
+        }
+        try {
+            return value == null ? 0 : Integer.parseInt(value.trim());
+        } catch (NumberFormatException error) {
+            return 0;
+        }
+    }    private static final boolean RESIZE_TEST = System.getenv("XALVULKAN_BLAZE_RESIZETEST") != null;
     private int fpsFrames;
     private long fpsNanos;
     private long lastPresentNanos;

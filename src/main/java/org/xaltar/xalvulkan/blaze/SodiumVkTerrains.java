@@ -408,7 +408,39 @@ public final class SodiumVkTerrains {
         }
     }
 
-    /** Cree (une fois par contexte Vulkan) layouts, pool, sets du ring et buffers. */
+    /** Apres perte du device : le socle (layouts, pool, sets, pipelines, buffers) sera reconstruit. */
+    static void resetForDeviceLost() {
+        owner = null;
+        setLayout = 0L;
+        pipelineLayout = 0L;
+        descriptorPool = 0L;
+        sets = new long[0];
+        pipelines.clear();
+        globalsSerial = Integer.MIN_VALUE;
+        globalsSlot = 0;
+        indirectSerial = Integer.MIN_VALUE;
+        indirectCursor = 0;
+        failed = false;
+        if (uniforms != null) {
+            uniforms.abandon();
+            uniforms = null;
+        }
+        if (indirect != null) {
+            indirect.abandon();
+            indirect = null;
+        }
+        for (int i = 0; i < RING; i++) {
+            slotBlockView[i] = 0L;
+            slotLightView[i] = 0L;
+            slotBlockSampler[i] = 0L;
+            slotLightSampler[i] = 0L;
+        }
+        vertexSource = null;
+        for (int i = 0; i < fragmentSources.length; i++) {
+            fragmentSources[i] = null;
+        }
+    }
+   /** Cree (une fois par contexte Vulkan) layouts, pool, sets du ring et buffers. */
     private static void ensureSkeleton(VulkanContext context) {
         if (owner == context && sets.length == RING && pipelineLayout != 0L) {
             return;

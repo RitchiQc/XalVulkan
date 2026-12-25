@@ -218,6 +218,9 @@ final class BlazePipelines {
 
     static void clear() {
         CACHE.clear();
+        NAMES.clear();
+        LOCATIONS.clear();
+        traced = 0;
     }
 
     private static long build(VulkanContext context, long renderPass, long pipelineLayout,

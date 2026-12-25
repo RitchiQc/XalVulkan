@@ -365,50 +365,156 @@ public final class Blaze {
         return value;
     }
 
-    /** Erreur fatale pendant une frame : retour immediat a OpenGL, sans crash. */
+    private static int recoveryCount;
+    private static long recoveryWindowStart;
+
+    /** Ecrit le detail d'un echec dans %TEMP%/xal-fail.txt (sans lever). */
+    private static void writeFailure(Throwable error) {
+        try {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            sw.append("thread=").append(Thread.currentThread().getName())
+                    .append(", etape=").append(lastStep).append(System.lineSeparator());
+            error.printStackTrace(new java.io.PrintWriter(sw));
+            java.nio.file.Files.writeString(java.nio.file.Path.of(
+                    System.getProperty("java.io.tmpdir"), "xal-fail.txt"), sw.toString(),
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Erreur fatale du backend. Avant activation (installation) : repli OpenGL historique. En cours de partie :
+     * jamais de repli OpenGL (le jeu tient des references vers des ressources Vulkan -> ClassCastException) ;
+     * on recree le device logique Vulkan et on re-lie les ressources vivantes, ou a defaut on arrete proprement.
+     */
     public static void fail(Throwable error) {
         if (failed) {
             trace("fail (deja en echec) : " + error);
             return;
         }
-        failed = true;
-        boolean wasActive = active;
-        active = false;
-        VkBlazeEncoder currentEncoder = encoder;
-        if (currentEncoder != null) {
+        if (!active) {
+            failed = true;
+            LOG.warn("Blaze3D Vulkan interrompu avant activation, retour OpenGL : " + error);
+            writeFailure(error);
+            append("FAIL (avant activation) " + error);
+            flushTrace();
+            restoreGl();
             try {
-                currentEncoder.abortPresenter();
-            } catch (Throwable ignored) {
+                rehomeRenderSystemState();
+                if (RenderSystem.getSamplerCache() != null) {
+                    RenderSystem.getSamplerCache().initialize();
+                }
+            } catch (Throwable rehomeError) {
+                LOG.warn("Blaze3D Vulkan : re-hebergement OpenGL impossible : " + rehomeError);
             }
+            return;
         }
-        LOG.warn("Blaze3D Vulkan interrompu, retour OpenGL : " + error);
-        try {
-            java.io.StringWriter sw = new java.io.StringWriter();
-            error.printStackTrace(new java.io.PrintWriter(sw));
-            java.nio.file.Files.writeString(java.nio.file.Path.of(
-                    System.getProperty("java.io.tmpdir"), "xal-fail.txt"), sw.toString());
-        } catch (Exception ignored) {
-        }
+        failed = true;
+        active = false;
+        boolean deviceLost = BlazeResources.isDeviceLost(error);
+        LOG.warn("Blaze3D Vulkan : echec en cours de partie (" + (deviceLost ? "device perdu" : "erreur")
+                + "), recuperation Vulkan : " + error);
+        writeFailure(error);
         append("FAIL " + error);
         StackTraceElement[] frames = error.getStackTrace();
         for (int i = 0; i < frames.length && i < 8; i++) {
             append("  at " + frames[i]);
         }
-        flushTrace();
-        restoreGl();
-        try {
-            rehomeRenderSystemState();
-            if (RenderSystem.getSamplerCache() != null) {
-                RenderSystem.getSamplerCache().initialize();
+        VkBlazeEncoder currentEncoder = encoder;
+        if (currentEncoder != null) {
+            try {
+                currentEncoder.dumpRing("echec en cours de partie : " + error);
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable rehomeError) {
-            LOG.warn("Blaze3D Vulkan : re-hebergement OpenGL impossible : " + rehomeError);
         }
-        if (wasActive) {
-            resizePending = true;
+        long now = System.currentTimeMillis();
+        if (recoveryWindowStart == 0L || now - recoveryWindowStart > 120_000L) {
+            recoveryWindowStart = now;
+            recoveryCount = 0;
         }
+        recoveryCount++;
+        boolean recovered = false;
+        if (recoveryCount <= 3) {
+            try {
+                recoverVulkanDevice();
+                recovered = true;
+            } catch (Throwable fatal) {
+                LOG.warn("Blaze3D Vulkan : recuperation du device impossible : " + fatal);
+                append("RECOVERY FAIL " + fatal);
+                writeFailure(fatal);
+            }
+        } else {
+            LOG.warn("Blaze3D Vulkan : trop d'echecs (" + recoveryCount + " en 2 min), arret du client");
+        }
+        if (recovered) {
+            failed = false;
+            active = true;
+            presented = true;
+            LOG.warn("Blaze3D Vulkan : device Vulkan recree, rendu repris (reload des ressources GPU demande)");
+            flushTrace();
+            return;
+        }
+        dumpDiagnostics("arret apres echec fatal");
+        flushTrace();
+        System.exit(1);
     }
 
+    /** Recree le device Vulkan et re-lie toutes les ressources vivantes (images, vues, buffers, samplers). */
+    private static void recoverVulkanDevice() {
+        VkBlazeEncoder currentEncoder = encoder;
+        if (currentEncoder == null) {
+            throw new IllegalStateException("encodeur Blaze3D absent");
+        }
+        org.xaltar.xalvulkan.vk.VulkanContext context = XalVulkan.context();
+        if (context == null) {
+            throw new IllegalStateException("contexte Vulkan absent");
+        }
+        currentEncoder.dropPresenterForDeviceLost();
+        XalVulkan.dropSwapchainForDeviceLost();
+        context.recreateDevice();
+        currentEncoder.resetForNewDevice();
+        BlazePipelines.clear();
+        try {
+            SodiumVkTerrains.resetForDeviceLost();
+        } catch (Throwable ignored) {
+        }
+        BlazeTextures.recreateAll(context);
+        BlazeResources.recreateAll(context);
+        BlazeSampler.recreateAll(context);
+        int width = 0;
+        int height = 0;
+        long window = XalVulkan.glfwWindowHandle();
+        if (window != 0L) {
+            try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+                java.nio.IntBuffer w = stack.mallocInt(1);
+                java.nio.IntBuffer h = stack.mallocInt(1);
+                org.lwjgl.glfw.GLFW.glfwGetFramebufferSize(window, w, h);
+                width = w.get(0);
+                height = h.get(0);
+            }
+        }
+        if (width > 0 && height > 0) {
+            XalVulkan.rebuildSwapchain(width, height);
+            if (XalVulkan.vulkanSwapchain() == null) {
+                throw new IllegalStateException("swapchain non recreee apres recreation du device");
+            }
+        }
+        resizePending = true;
+        try {
+            net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+            if (minecraft != null) {
+                minecraft.execute(() -> {
+                    try {
+                        minecraft.reloadResourcePacks();
+                    } catch (Throwable reloadError) {
+                        LOG.warn("Blaze3D Vulkan : reload des ressources impossible : " + reloadError);
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+    }
     private static void restoreGl() {
         if (deviceField == null || glDevice == null) {
             return;

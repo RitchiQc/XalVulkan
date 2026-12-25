@@ -15,7 +15,9 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Sampler Vulkan du backend Blaze3D. */
 final class BlazeSampler extends GpuSampler {
-    final long handle;
+    private static final java.util.Set<BlazeSampler> LIVE =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    long handle;
     private final AddressMode addressU;
     private final AddressMode addressV;
     private final FilterMode min;
@@ -33,6 +35,12 @@ final class BlazeSampler extends GpuSampler {
         this.mag = mag;
         this.anisotropy = anisotropy;
         this.maxLod = maxLod;
+        create(context, anisotropySupported);
+        LIVE.add(this);
+    }
+
+    /** Cree le VkSampler (constructeur et recreation apres perte de device). */
+    private void create(VulkanContext context, boolean anisotropySupported) {
         try (MemoryStack stack = stackPush()) {
             VkSamplerCreateInfo info = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
@@ -49,6 +57,21 @@ final class BlazeSampler extends GpuSampler {
             BlazeResources.check(vkCreateSampler(context.device(), info, null, out),
                     "vkCreateSampler (blaze)");
             handle = out.get(0);
+        }
+    }
+
+    /** Recree tous les samplers vivants sur le nouveau device. */
+    static void recreateAll(VulkanContext context) {
+        for (BlazeSampler sampler : new java.util.ArrayList<>(LIVE)) {
+            if (sampler.closed) {
+                LIVE.remove(sampler);
+                continue;
+            }
+            try {
+                sampler.create(context, BlazeFeatures.anisotropy);
+            } catch (Throwable error) {
+                LIVE.remove(sampler);
+            }
         }
     }
 
@@ -88,6 +111,7 @@ final class BlazeSampler extends GpuSampler {
             return;
         }
         closed = true;
+        LIVE.remove(this);
         VulkanContext context = Blaze.context();
         if (context != null) {
             context.waitIdle();

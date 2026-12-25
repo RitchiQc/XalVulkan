@@ -801,7 +801,21 @@ public final class XalVulkan implements ClientModInitializer {
         recreateForSize(width, height);
     }
 
-    public static VulkanContext context() {
+    /** Avant recreation du device logique (device perdu) : libere la swapchain sur l'ancien device (sinon fenetre native encore occupee). */
+    public static void dropSwapchainForDeviceLost() {
+        Swapchain current = swapchain;
+        swapchain = null;
+        frameCompositor = null;
+        triangleRenderer = null;
+        nativePresenter = null;
+        if (current != null) {
+            try {
+                current.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+   public static VulkanContext context() {
         return context;
     }
 

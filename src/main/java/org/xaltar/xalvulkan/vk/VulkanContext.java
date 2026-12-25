@@ -53,12 +53,12 @@ public final class VulkanContext implements AutoCloseable {
 
     private final VkInstance instance;
     private final VkPhysicalDevice physical;
-    private final VkDevice device;
-    private final VkQueue graphicsQueue;
+    private VkDevice device;
+    private VkQueue graphicsQueue;
     private final int graphicsFamily;
     private final AdapterChoice.Candidate adapter;
-    private final long commandPool;
-    private final VkCommandBuffer commandBuffer;
+    private long commandPool;
+    private VkCommandBuffer commandBuffer;
     private final boolean dynamicRendering;
     private final List<String> instanceExtensions;
     private boolean closed;
@@ -148,6 +148,68 @@ public final class VulkanContext implements AutoCloseable {
         return "command buffer primaire enregistré (begin/end OK)";
     }
 
+    /**
+     * Recree le device logique sur le meme adaptateur apres une perte de device (VK_ERROR_DEVICE_LOST) :
+     * toutes les ressources de l'ancien device sont perdues, l'instance et la surface restent valides.
+     */
+    public synchronized void recreateDevice() {
+        if (closed) {
+            throw new IllegalStateException("contexte Vulkan deja ferme");
+        }
+        VkDevice old = device;
+        if (old != null) {
+            try {
+                vkDeviceWaitIdle(old);
+            } catch (Throwable ignored) {
+            }
+            try {
+                vkDestroyDevice(old, null);
+            } catch (Throwable ignored) {
+            }
+        }
+        try (MemoryStack stack = stackPush()) {
+            VkDeviceQueueCreateInfo.Buffer queueInfo = VkDeviceQueueCreateInfo.calloc(1, stack);
+            queueInfo.get(0).sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO)
+                    .queueFamilyIndex(graphicsFamily).pQueuePriorities(stack.floats(1.0f));
+            List<String> enabledExtensions = new ArrayList<>();
+            enabledExtensions.add(SWAPCHAIN_EXTENSION);
+            if (dynamicRendering) {
+                enabledExtensions.add(DYNAMIC_RENDERING_EXTENSION);
+            }
+            PointerBuffer extensionNames = stack.mallocPointer(enabledExtensions.size());
+            for (String extension : enabledExtensions) {
+                extensionNames.put(stack.UTF8(extension));
+            }
+            extensionNames.flip();
+            VkDeviceCreateInfo deviceInfo = VkDeviceCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
+                    .pQueueCreateInfos(queueInfo)
+                    .ppEnabledExtensionNames(extensionNames);
+            PointerBuffer deviceHandle = stack.mallocPointer(1);
+            check(vkCreateDevice(physical, deviceInfo, null, deviceHandle), "vkCreateDevice (recuperation)");
+            VkDevice fresh = new VkDevice(deviceHandle.get(0), physical, deviceInfo);
+            PointerBuffer queueHandle = stack.mallocPointer(1);
+            vkGetDeviceQueue(fresh, graphicsFamily, 0, queueHandle);
+            VkQueue queue = new VkQueue(queueHandle.get(0), fresh);
+            LongBuffer poolHandle = stack.mallocLong(1);
+            VkCommandPoolCreateInfo poolInfo = VkCommandPoolCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
+                    .flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
+                    .queueFamilyIndex(graphicsFamily);
+            check(vkCreateCommandPool(fresh, poolInfo, null, poolHandle), "vkCreateCommandPool (recuperation)");
+            long pool = poolHandle.get(0);
+            VkCommandBufferAllocateInfo allocateInfo = VkCommandBufferAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO).commandPool(pool)
+                    .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1);
+            PointerBuffer bufferHandle = stack.mallocPointer(1);
+            check(vkAllocateCommandBuffers(fresh, allocateInfo, bufferHandle),
+                    "vkAllocateCommandBuffers (recuperation)");
+            device = fresh;
+            graphicsQueue = queue;
+            commandPool = pool;
+            commandBuffer = new VkCommandBuffer(bufferHandle.get(0), fresh);
+        }
+    }
     @Override
     public void close() {
         if (closed) {

@@ -164,6 +164,10 @@ final class BlazePresenter implements AutoCloseable {
         enc.closeLingeringPass();
         Swapchain swapchain = ensureSwapchain();
         if (swapchain == null) {
+            if (Blaze.traceEnabled()) {
+                enc.ring("presentAsync : swapchain absente (XalVulkan " + XalVulkan.vulkanSwapchain() + ")");
+            }
+            enc.ring("presentAsync : swapchain absente");
             return;
         }
         VkCommandBuffer cmd = enc.frame();
@@ -187,6 +191,7 @@ final class BlazePresenter implements AutoCloseable {
             index = out.get(0);
         }
         VkBlazeEncoder.Prof.acquireNs += System.nanoTime() - pAcquire;
+        enc.ring("present sync slot " + slot + " image " + index);
         long image = swapchain.images()[index];
         int format = swapchain.format();
         int width = swapchain.width();
@@ -314,12 +319,21 @@ final class BlazePresenter implements AutoCloseable {
         Throwable error = workerError;
         if (error != null) {
             workerError = null;
+            if (BlazeResources.isDeviceLost(error)) {
+                enc.ring("presentation asynchrone : device perdu : " + error);
+                Blaze.fail(new IllegalStateException("Blaze3D Vulkan presentation asynchrone : " + error, error));
+                return;
+            }
             recoverAsync(error);
             presentSync(view);
             return;
         }
         Swapchain swapchain = ensureSwapchain();
         if (swapchain == null) {
+            if (Blaze.traceEnabled()) {
+                enc.ring("presentAsync : swapchain absente (XalVulkan " + XalVulkan.vulkanSwapchain() + ")");
+            }
+            enc.ring("presentAsync : swapchain absente");
             return;
         }
         if (workerOutOfDate) {
@@ -399,7 +413,14 @@ final class BlazePresenter implements AutoCloseable {
         workerStop = false;
     }
 
-    /** Repli d'urgence (Blaze.fail) : coupe la presentation Vulkan et attend l'inactivite du GPU. */
+    /** Abandonne ce presente apres perte du device : arrete le thread de presentation, aucune destruction Vulkan. */
+    void abandonForDeviceLost() {
+        try {
+            stopWorker(true);
+        } catch (Throwable ignored) {
+        }
+    }
+   /** Repli d'urgence (Blaze.fail) : coupe la presentation Vulkan et attend l'inactivite du GPU. */
     void abortWorker() {
         stopWorker(true);
         try {
@@ -495,11 +516,18 @@ final class BlazePresenter implements AutoCloseable {
                 IntBuffer out = stack.mallocInt(1);
                 long startedAcquire = System.nanoTime();
                 int result;
+                int acquireTimeouts = 0;
                 while (true) {
                     result = vkAcquireNextImageKHR(vk, swapchain.handle(), 500_000_000L, acquireSemaphore,
                             VK_NULL_HANDLE, out);
                     if (result != VK_TIMEOUT) {
                         break;
+                    }
+                    if (++acquireTimeouts == 20) {
+                        LOG.warn("Blaze3D Vulkan : acquire TIMEOUT x20 (swapchain " + swapchain.handle()
+                                + " " + swapchain.width() + "x" + swapchain.height() + " slot " + job.slot
+                                + " semaphore " + acquireSemaphore + ") : " + swapchain.describe());
+                        enc.dumpRing("acquire TIMEOUT x20");
                     }
                     java.util.concurrent.locks.LockSupport.parkNanos(50_000L);
                 }
@@ -512,9 +540,10 @@ final class BlazePresenter implements AutoCloseable {
                 if (result == VK_SUBOPTIMAL_KHR) {
                     workerOutOfDate = true;
                 } else if (result != VK_SUCCESS) {
-                    throw new IllegalStateException("vkAcquireNextImageKHR a echoue (VkResult " + result + ")");
+                    throw BlazeResources.error(result, "vkAcquireNextImageKHR");
                 }
                 index = out.get(0);
+                enc.ring("present acquire slot " + job.slot + " -> " + result + " image " + index);
             }
             long image = swapchain.images()[index];
             int format = swapchain.format();
@@ -543,9 +572,10 @@ final class BlazePresenter implements AutoCloseable {
                 }
                 VkBlazeEncoder.profSubmit(System.nanoTime() - startedSubmit);
                 if (submitResult != VK_SUCCESS) {
-                    throw new IllegalStateException("vkQueueSubmit (blaze present) a echoue (VkResult "
-                            + submitResult + ")");
+                    enc.ring("present submit slot " + job.slot + " -> " + submitResult);
+                    throw BlazeResources.error(submitResult, "vkQueueSubmit (blaze present)");
                 }
+                enc.ring("present submit ok slot " + job.slot + " image " + index);
                 submitted = true;
                 enc.markSlotSubmitted(job.slot);
                 long startedPresent = System.nanoTime();
@@ -562,7 +592,8 @@ final class BlazePresenter implements AutoCloseable {
                 if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
                     workerOutOfDate = true;
                 } else if (presentResult != VK_SUCCESS) {
-                    throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + presentResult + ")");
+                    enc.ring("present khr image " + index + " -> " + presentResult);
+                    throw BlazeResources.error(presentResult, "vkQueuePresentKHR");
                 }
             }
         } catch (Throwable error) {
@@ -585,7 +616,7 @@ final class BlazePresenter implements AutoCloseable {
                 VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO);
                 int result = vkQueueSubmit(context.graphicsQueue(), submit, job.fence);
                 if (result != VK_SUCCESS) {
-                    throw new IllegalStateException("vkQueueSubmit (fence seule) a echoue (VkResult " + result + ")");
+                    throw BlazeResources.error(result, "vkQueueSubmit (fence seule)");
                 }
                 enc.markSlotSubmitted(job.slot);
             }
