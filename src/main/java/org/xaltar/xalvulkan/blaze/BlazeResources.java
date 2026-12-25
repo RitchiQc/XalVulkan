@@ -107,6 +107,7 @@ final class BlazeResources {
     private static boolean memoryTypesLogged;
     private static boolean deviceMemoryLogged;
     private static boolean deviceMemoryFallbackLogged;
+    private static boolean deviceAllocationFallbackLogged;
     private static final boolean DEVICE_BUFFERS =
             flag("xalvulkan.blaze.devicebuffers", "XALVULKAN_BLAZE_DEVICEBUFFERS");
 
@@ -228,7 +229,8 @@ final class BlazeResources {
             int index = ++bufferCount;
             Blaze.step("buffer #" + index + " " + size + " octets usage " + usage);
             if (index <= 40 || index % 100 == 0) {
-                LOG.info("Blaze3D Vulkan : buffer #" + index + " " + size + " octets usage " + usage);
+                LOG.info("Blaze3D Vulkan : buffer #" + index + " " + size + " octets usage " + usage
+                        + (preferDeviceLocal ? " device-local" : " host"));
             }
             VkDevice device = context.device();
             long bytes = Math.max(1L, size);
@@ -250,7 +252,17 @@ final class BlazeResources {
                         .memoryTypeIndex(memoryType(context, requirements.memoryTypeBits(), flags, stack,
                                 preferDeviceLocal));
                 LongBuffer memoryOut = stack.mallocLong(1);
-                check(vkAllocateMemory(device, allocate, null, memoryOut), "vkAllocateMemory (blaze)");
+                int allocated = vkAllocateMemory(device, allocate, null, memoryOut);
+                if (allocated != VK_SUCCESS && preferDeviceLocal) {
+                    if (!deviceAllocationFallbackLogged) {
+                        deviceAllocationFallbackLogged = true;
+                        LOG.warn("Blaze3D Vulkan : allocation device-local impossible (VkResult "
+                                + allocated + "), repli memoire hote");
+                    }
+                    allocate.memoryTypeIndex(memoryType(context, requirements.memoryTypeBits(), flags, stack, false));
+                    allocated = vkAllocateMemory(device, allocate, null, memoryOut);
+                }
+                check(allocated, "vkAllocateMemory (blaze)");
                 memory = memoryOut.get(0);
                 check(vkBindBufferMemory(device, buffer, memory, 0), "vkBindBufferMemory (blaze)");
                 PointerBuffer pointer = stack.mallocPointer(1);

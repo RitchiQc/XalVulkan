@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.72 (garde-fous device-local + CPU : classification geometry/staging, fallback OOM, binds sans stack, images swapchain)
+
+- **Classification des buffers Sodium** : seuls les buffers de geometrie/index persistants (`GlBufferUsage.STATIC_DRAW`, arenes `GlBufferArena`) sont alloues en device-local ; les buffers de staging/streaming (`createImmutableBuffer` de `MappedStagingBuffer`/`GlBufferStreamer`, `allocateStorage` `STREAM_DRAW`) restent en memoire hote cachee. Objectif : conserver le gain GPU de `devicebuffers=1` sans le surcout CPU des ecritures/lectures BAR.
+- **Fallback OOM** : si `vkAllocateMemory` echoue sur un buffer device-local, XalVulkan reessaie automatiquement en memoire hote et journalise l'evenement, sans `Blaze.fail()` ni retour OpenGL.
+- **CPU binds** : `BlazePass` reutilise des `LongBuffer` directs persistants pour `vkCmdBindVertexBuffers` (plus de `MemoryStack` par bind) et les traces de render pass ne construisent plus de chaines quand `XALVULKAN_BLAZE_TRACE` est inactif.
+- **Test swapchain** : `-Dxalvulkan.blaze.images=1..4` (ou `XALVULKAN_BLAZE_IMAGES`) règle le nombre d'images au-dela de `minImageCount` (defaut 2) pour diagnostiquer `acquireUs`/`khrUs`.
+- **Tests A/B** : `-Dxalvulkan.blaze.slots=2|3` et `-Dxalvulkan.present=immediate|mailbox|fifo` restent disponibles pour choisir le pipeline CPU/present.
+
+
 ## 0.19.71 (test perf : attentes d'upload, copie GPU staging, buffers device-local opt-in, MVP)
 
 - **Attentes CPU separees** : `xal-perf.txt` distingue `slotOpenWaitUs` (fence de slot a l'ouverture de frame) et `uploadWaitUs`/`uploadWaits` (attentes d'upload Sodium) ; `deviceBuffers=0|1` indique l'option active.

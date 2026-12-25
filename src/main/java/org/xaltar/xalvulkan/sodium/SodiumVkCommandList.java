@@ -81,7 +81,7 @@ public final class SodiumVkCommandList implements CommandList {
         GlImmutableBuffer buffer = new GlImmutableBuffer(flags);
         if (bufferSize > 0L) {
             ((SodiumVkBuffer) buffer).xalvulkan$buffer(
-                    BlazeVulkanBridge.createBuffer("Sodium", bufferSize, USAGE));
+                    BlazeVulkanBridge.createBuffer("Sodium", bufferSize, USAGE, false));
         }
         return buffer;
     }
@@ -93,8 +93,9 @@ public final class SodiumVkCommandList implements CommandList {
             release(buffer);
         } else if (current == null || current.size() < bufferSize) {
             release(buffer);
+            boolean geometry = usage == GlBufferUsage.STATIC_DRAW;
             ((SodiumVkBuffer) buffer).xalvulkan$buffer(
-                    BlazeVulkanBridge.createBuffer("Sodium", bufferSize, USAGE));
+                    BlazeVulkanBridge.createBuffer("Sodium", bufferSize, USAGE, geometry));
         }
         buffer.setSize(bufferSize);
     }

@@ -152,7 +152,18 @@ public final class Swapchain implements AutoCloseable {
             SurfaceOptions options = readSurface(physical, surface, vsync, stack);
             // Une image de plus que le minimum : condition pour que MAILBOX depasse le
             // taux de rafraichissement (l'acquisition ne bloque plus sur la presentation).
-            int imageCount = Math.max(2, options.minImageCount() + 2);
+            int extraImages = 2;
+            String imageSetting = System.getProperty("xalvulkan.blaze.images");
+            if (imageSetting == null) {
+                imageSetting = System.getenv("XALVULKAN_BLAZE_IMAGES");
+            }
+            if (imageSetting != null) {
+                try {
+                    extraImages = Math.max(1, Math.min(4, Integer.parseInt(imageSetting.trim())));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            int imageCount = Math.max(2, options.minImageCount() + extraImages);
             if (options.maxImageCount() > 0) {
                 imageCount = Math.min(imageCount, options.maxImageCount());
             }

@@ -93,3 +93,9 @@ Lumiere : `lightUV = a_LightAndData.xy / 256.0`.
 - `SodiumVkCommandList.copyBufferSubData` utilise `BlazeVulkanBridge.copyBuffer` : snapshot dans le staging du slot courant + `vkCmdCopyBuffer`/barriere dans la frame courante, sans attendre les autres slots (repli `awaitUploadSafety` + memCopy si render pass ouverte, staging plein, ou `-Dxalvulkan.blaze.stagingcopy=0`).
 - `-Dxalvulkan.blaze.devicebuffers=1` (ou `XALVULKAN_BLAZE_DEVICEBUFFERS=1`, defaut 0) alloue les buffers Sodium via un type `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` s'il existe (log du type retenu), sinon repli memoire hote.
 - Terrain Sodium : `Globals` ne porte plus que `mat4 MVP` (UBO 128 octets) calcule par JOML cote CPU, une seule multiplication matrice-vecteur par sommet dans `terrain.vsh`.
+## 0.19.72 (garde-fous device-local + CPU)
+
+- Classification des buffers Sodium : seuls les buffers de geometrie/index persistants (`GlBufferUsage.STATIC_DRAW`, arenes `GlBufferArena`) sont alloues device-local (`-Dxalvulkan.blaze.devicebuffers=1`) ; staging/streaming (`MappedStagingBuffer`, `GlBufferStreamer`, `STREAM_DRAW`) restent en memoire hote cachee.
+- Fallback OOM : echec `vkAllocateMemory` device-local -> nouvelle tentative en memoire hote + log, sans repli OpenGL.
+- `BlazePass` : `LongBuffer` directs persistants pour les binds vertex (plus de `MemoryStack` par bind) ; traces de render pass construites seulement si `XALVULKAN_BLAZE_TRACE`.
+- A/B : `-Dxalvulkan.blaze.images=1..4` (images au-dela de minImageCount, defaut 2), `-Dxalvulkan.blaze.slots=2|3`, `-Dxalvulkan.present=immediate|mailbox|fifo`.

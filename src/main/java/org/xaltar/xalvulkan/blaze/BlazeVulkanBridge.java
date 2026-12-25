@@ -135,8 +135,13 @@ public final class BlazeVulkanBridge {
 
     /** Buffer Vulkan hote mappe (usage Blaze3D) pour un module externe (Sodium). */
     public static GpuBuffer createBuffer(String label, long size, int usage) {
+        return createBuffer(label, size, usage, false);
+    }
+
+    /** Buffer externe ; {@code deviceLocal=true} prefere la VRAM mappee (option devicebuffers). */
+    public static GpuBuffer createBuffer(String label, long size, int usage, boolean deviceLocal) {
         return new BlazeResources.BlazeBuffer(context(), usage, size, null,
-                BlazeResources.deviceBuffersEnabled());
+                deviceLocal && BlazeResources.deviceBuffersEnabled());
     }
 
     /** Vue mappee d un buffer Blaze3D (memoire hote coherente), ou null. */

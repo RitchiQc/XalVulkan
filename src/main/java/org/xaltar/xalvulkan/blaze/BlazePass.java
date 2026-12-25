@@ -10,6 +10,7 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.*;
 
+import java.nio.LongBuffer;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -67,6 +68,8 @@ final class BlazePass implements RenderPass {
     private int scissorY;
     private int scissorW;
     private int scissorH;
+    private static final LongBuffer BIND_HANDLES = org.lwjgl.BufferUtils.createLongBuffer(1);
+    private static final LongBuffer BIND_OFFSETS = org.lwjgl.BufferUtils.createLongBuffer(1);
     private boolean vertexBound;
     private int vertexSlot;
     private long vertexHandle;
@@ -376,9 +379,9 @@ final class BlazePass implements RenderPass {
         vertexSlot = slot;
         vertexHandle = handle;
         vertexOffset = offset;
-        try (MemoryStack stack = stackPush()) {
-            vkCmdBindVertexBuffers(cmd, slot, stack.longs(handle), stack.longs(offset));
-        }
+        BIND_HANDLES.put(0, handle);
+        BIND_OFFSETS.put(0, offset);
+        vkCmdBindVertexBuffers(cmd, slot, BIND_HANDLES, BIND_OFFSETS);
         if (bindTrace++ < 6) {
             Blaze.trace("bind vertex slot " + slot + " stride-size " + blaze.size());
         }
