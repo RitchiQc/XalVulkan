@@ -198,7 +198,7 @@ final class BlazeShaders {
 
     /** Ajoute une location aux entrees/sorties d'etape non qualifiees (exigence SPIR-V). */
     private static final Pattern PATCHED_OUT = Pattern.compile(
-            "(?m)^[ \\t]*layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+\\w+\\s+(\\w+)\\s*;");
+            "(?m)^[ \\t]*layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*(?:(?:flat|smooth|noperspective)\\s+)?out\\s+\\w+\\s+(\\w+)\\s*;");
 
     /**
      * Locations des sorties du vertex APRES patch et defines (les branches #ifdef comptent comme dans

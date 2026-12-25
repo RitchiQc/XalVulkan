@@ -431,8 +431,10 @@ final class VkBlazeEncoder implements CommandEncoder {
         java.nio.ByteBuffer snapshotDst;
         final Map<Long, long[]> vertexShadow = new HashMap<>();
         final Map<Long, java.nio.ByteBuffer> vertexShadowViews = new HashMap<>();
+        final Map<Long, Long> vertexShadowGen = new HashMap<>();
         final List<AutoCloseable> graveyard = new ArrayList<>();
         final List<Runnable> pendingDestroy = new ArrayList<>();
+        boolean submitted;
     }
     private GpuSampler dummySampler;
     private GpuBuffer dummyUniform;
@@ -545,6 +547,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             Prof.slotOpenWaitNs += waited;
             BlazeResources.check(vkResetFences(vk, slot.fence), "vkResetFences (blaze slot)");
             slot.fencePending = false;
+            slot.submitted = false;
             cleanupSlot(slot);
         }
         BlazeResources.check(vkResetCommandBuffer(slot.cmd, 0), "vkResetCommandBuffer (blaze)");
@@ -567,6 +570,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         slot.stagingCursor = 0L;
         slot.vertexShadow.clear();
         slot.vertexShadowViews.clear();
+        slot.vertexShadowGen.clear();
         shadowPerfFrames++;
         if (shadowPerfFrames % 200 == 0) {
             try {
@@ -1405,6 +1409,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             Prof.uploadWaitNs += waited;
             BlazeResources.check(vkResetFences(vk, slot.fence), "vkResetFences (upload)");
             slot.fencePending = false;
+            slot.submitted = false;
             cleanupSlot(slot);
         }
     }
@@ -1469,8 +1474,15 @@ final class VkBlazeEncoder implements CommandEncoder {
     private void cleanupAllSlotsAfterIdle() {
         for (FrameSlot slot : slots) {
             if (slot.fencePending) {
+                if (!slot.submitted) {
+                    // job de presentation encore en file (thread xalvulkan-present) : ne pas toucher au slot,
+                    // son fence sera soumis puis attendu a sa reutilisation (openFrameLocked).
+                    continue;
+                }
+                awaitFence(slot.fence, "vkWaitForFences (blaze slot)");
                 BlazeResources.check(vkResetFences(vk, slot.fence), "vkResetFences (blaze slot)");
                 slot.fencePending = false;
+                slot.submitted = false;
             }
             cleanupSlot(slot);
         }
@@ -1500,10 +1512,41 @@ final class VkBlazeEncoder implements CommandEncoder {
         return frameOpen;
     }
 
+    /** Le thread de presentation a soumis le command buffer du slot : son fence est reellement en vol. */
+    void markSlotSubmitted(int slot) {
+        if (slot >= 0 && slot < slots.length) {
+            slots[slot].submitted = true;
+        }
+    }
+
+    /** Echec de la soumission de presentation (thread de presentation arrete) : remet les slots en vol a plat. */
+    void resetSlotsAfterFailure() {
+        for (int i = 0; i < slots.length; i++) {
+            FrameSlot slot = slots[i];
+            if (!slot.fencePending) {
+                continue;
+            }
+            if (i == activeSlot && frameOpen) {
+                continue;
+            }
+            if (slot.submitted) {
+                awaitFence(slot.fence, "vkWaitForFences (blaze recover)");
+            }
+            try {
+                vkResetFences(vk, slot.fence);
+            } catch (Throwable ignored) {
+            }
+            slot.fencePending = false;
+            slot.submitted = false;
+            cleanupSlot(slot);
+        }
+    }
+
     /** Fin de frame apres soumission de la presentation : le slot reste en vol jusqu'a son fence. */
     void markPresentedFrame(int slot) {
         closeLingeringPass();
         slots[slot].fencePending = true;
+        slots[slot].submitted = false;
         frameOpen = false;
         activeSlot = -1;
         currentRenderPass = 0;
@@ -1842,7 +1885,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                 depthAttachment = attachmentViewFor(dt);
             }
             long fb = framebuffer(renderPass, attachmentViewFor(ct), depthAttachment, texW, texH);
-            int yVk = Math.max(0, Math.min(texH - height, texH - height - y));
+            // y est en convention GL (0 en bas) ; notre rendu est stocke a l'envers (viewport positif +
+            // flip V au present) : la ligne Vulkan vaut donc directement y (pas d'inversion VulkanMod).
+            int yVk = Math.max(0, Math.min(texH - height, y));
             try (MemoryStack stack = stackPush()) {
                 VkRect2D.Buffer full = VkRect2D.calloc(1, stack);
                 full.get(0).offset(o -> o.x(0).y(0)).extent(e -> e.width(texW).height(texH));
@@ -1880,6 +1925,9 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     @Override
     public void clearDepthTexture(GpuTexture texture, double depth) {
+        if (texture == null) {
+            return;
+        }
         Blaze.trace("clear depth " + texture.getLabel() + " " + depth);
         lockFrame();
         try {
@@ -1931,6 +1979,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                 target.put(source);
                 source.limit(limit);
             }
+            buffer.cpuGeneration++;
             snapshotBuffer(buffer);
             cpuWritten.add(buffer.buffer);
         } catch (Throwable error) {
@@ -2000,6 +2049,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         for (FrameSlot other : slots) {
             other.vertexShadow.remove(buffer.buffer);
             other.vertexShadowViews.remove(buffer.buffer);
+            other.vertexShadowGen.remove(buffer.buffer);
         }
         return true;
     }
@@ -2055,6 +2105,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             for (FrameSlot other : slots) {
                 other.vertexShadow.remove(destination.buffer);
                 other.vertexShadowViews.remove(destination.buffer);
+                other.vertexShadowGen.remove(destination.buffer);
             }
             return true;
         } finally {
@@ -2137,6 +2188,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         slot.snapshotCursor = aligned + need;
         slot.vertexShadow.put(source.buffer, new long[] {slot.uniformSnapshot.buffer, aligned});
         slot.vertexShadowViews.put(source.buffer, slot.uniformSnapshot.view);
+        slot.vertexShadowGen.put(source.buffer, source.cpuGeneration);
     }
 
     /** Ombre (buffer de l'arene, offset) du dernier contenu ecrit dans ce buffer pendant la frame, ou null. */
@@ -2149,8 +2201,21 @@ final class VkBlazeEncoder implements CommandEncoder {
         return activeSlot < 0 ? null : slots[activeSlot].vertexShadowViews.get(buffer);
     }
 
-    /** Snapshot a la demande : les buffers ecrits par mapping (mapBuffer) n'ont pas de writeToBuffer. */
+    /**
+     * Snapshot a la demande (buffers ecrits par CPU sans writeToBuffer) : une seule copie par generation
+     * d'ecriture et par slot, les binds repetes d'un meme buffer reutilisent l'ombre de la frame.
+     */
     void shadowNow(BlazeResources.BlazeBuffer source) {
+        if (activeSlot < 0) {
+            snapshotBuffer(source);
+            return;
+        }
+        FrameSlot slot = slots[activeSlot];
+        Long seen = slot.vertexShadowGen.get(source.buffer);
+        if (seen != null && seen.longValue() == source.cpuGeneration
+                && slot.vertexShadow.containsKey(source.buffer)) {
+            return;
+        }
         snapshotBuffer(source);
     }
 
@@ -2189,10 +2254,12 @@ final class VkBlazeEncoder implements CommandEncoder {
         view.order(java.nio.ByteOrder.nativeOrder());
         mappedBuffers.add(buffer.buffer);
         cpuWritten.add(buffer.buffer);
+        buffer.cpuGeneration++;
         Prof.mapN++;
         for (FrameSlot other : slots) {
             other.vertexShadow.remove(buffer.buffer);
             other.vertexShadowViews.remove(buffer.buffer);
+            other.vertexShadowGen.remove(buffer.buffer);
         }
         int offset = (int) slice.offset();
         view.position(offset);
@@ -2220,9 +2287,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         src.position((int) source.offset());
         src.limit((int) Math.min(from.view.capacity(), source.offset() + source.length()));
         to.view.duplicate().position((int) destination.offset()).put(src);
+        to.cpuGeneration++;
         for (FrameSlot other : slots) {
             other.vertexShadow.remove(to.buffer);
             other.vertexShadowViews.remove(to.buffer);
+            other.vertexShadowGen.remove(to.buffer);
         }
     }
 
@@ -2529,13 +2598,15 @@ final class VkBlazeEncoder implements CommandEncoder {
             transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             BlazeResources.check(vkEndCommandBuffer(buffer), "vkEndCommandBuffer (debug)");
             frameOpen = false;
-            try (MemoryStack stack = stackPush()) {
-                VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(slots[currentSlot()].commandHandle));
-                BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
-                        "vkQueueSubmit (debug)");
+            synchronized (QUEUE_LOCK) {
+                try (MemoryStack stack = stackPush()) {
+                    VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                            .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(slots[currentSlot()].commandHandle));
+                    BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
+                            "vkQueueSubmit (debug)");
+                }
+                vkQueueWaitIdle(context.graphicsQueue());
             }
-            vkQueueWaitIdle(context.graphicsQueue());
             java.nio.ByteBuffer data = staging.view.duplicate();
             StringBuilder sb = new StringBuilder("readback " + texture.getLabel() + " " + width + "x" + height + " :");
             for (int i = 0; i < 16; i++) {
@@ -2577,13 +2648,15 @@ final class VkBlazeEncoder implements CommandEncoder {
             transition(texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             BlazeResources.check(vkEndCommandBuffer(buffer), "vkEndCommandBuffer (dump)");
             frameOpen = false;
-            try (MemoryStack stack = stackPush()) {
-                VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(slots[currentSlot()].commandHandle));
-                BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
-                        "vkQueueSubmit (dump)");
+            synchronized (QUEUE_LOCK) {
+                try (MemoryStack stack = stackPush()) {
+                    VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                            .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(stack.pointers(slots[currentSlot()].commandHandle));
+                    BlazeResources.check(vkQueueSubmit(context.graphicsQueue(), submit, VK_NULL_HANDLE),
+                            "vkQueueSubmit (dump)");
+                }
+                vkQueueWaitIdle(context.graphicsQueue());
             }
-            vkQueueWaitIdle(context.graphicsQueue());
             java.nio.ByteBuffer data = staging.view.duplicate();
             data.order(java.nio.ByteOrder.nativeOrder());
             int total = width * height;

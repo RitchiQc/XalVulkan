@@ -23,6 +23,8 @@ import static org.lwjgl.vulkan.VK10.*;
 
 /** Presentation Vulkan du backend Blaze3D : blit plein ecran (shader) de la texture de frame du jeu vers une image de la swapchain de XalVulkan. */
 final class BlazePresenter implements AutoCloseable {
+    private static final org.xaltar.xallib.log.XalLog LOG =
+            org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private static final boolean NO_PRESENT = System.getenv("XALVULKAN_BLAZE_NOPRESENT") != null;
     private static final boolean DEBUG_READBACK = System.getenv("XALVULKAN_BLAZE_DEBUG_RB") != null;
     /** Thread de presentation dedie (acquire/submit/present hors thread de rendu), -Dxalvulkan.blaze.presentThread=false pour l'ancien chemin. */
@@ -57,6 +59,8 @@ final class BlazePresenter implements AutoCloseable {
     private final Map<Long, Long> renderFinishedByImage = new HashMap<>();
     private long[] imageAvailableBySlot;
     private long presentedView;
+    /** Echec de la presentation asynchrone : bascule definitive en presentation synchrone (pas de repli GL). */
+    private volatile boolean asyncFailed;
     private final Map<Long, Long> framebuffers = new HashMap<>();
     private boolean atlasDumped;
     private int presented;
@@ -148,7 +152,7 @@ final class BlazePresenter implements AutoCloseable {
         }
     }
     void present(BlazeTextures.BlazeTextureView view) {
-        if (ASYNC) {
+        if (ASYNC && !asyncFailed) {
             presentAsync(view);
             return;
         }
@@ -258,34 +262,37 @@ final class BlazePresenter implements AutoCloseable {
         enc.gpuEndPass();
         BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze present)");
         long submitFence = enc.slotFence(slot);
-        try (MemoryStack stack = stackPush()) {
-            LongBuffer wait = stack.longs(acquireSemaphore);
-            IntBuffer stages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-            PointerBuffer buffers = stack.pointers(enc.slotCommandHandle(slot));
-            LongBuffer signal = stack.longs(renderFinishedFor(image));
-            VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
-                    .pWaitSemaphores(wait).pWaitDstStageMask(stages)
-                    .pCommandBuffers(buffers).pSignalSemaphores(signal);
-            Blaze.trace("present soumission");
-            long pSubmit = System.nanoTime();
-            int presentSubmit = vkQueueSubmit(context.graphicsQueue(), submit, submitFence);
-            VkBlazeEncoder.Prof.submitNs += System.nanoTime() - pSubmit;
-            VkBlazeEncoder.Prof.submitCount++;
-            if (presentSubmit != VK_SUCCESS) {
-                enc.dumpRing("present vkQueueSubmit resultat " + presentSubmit);
-                BlazeResources.check(presentSubmit, "vkQueueSubmit (blaze present)");
-            }
-            enc.markPresentedFrame(slot);
-            VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR).pWaitSemaphores(signal).swapchainCount(1)
-                    .pSwapchains(stack.longs(swapchain.handle())).pImageIndices(stack.ints(index));
-            long pKhr = System.nanoTime();
-            int result = vkQueuePresentKHR(context.graphicsQueue(), presentInfo);
-            VkBlazeEncoder.Prof.khrNs += System.nanoTime() - pKhr;
-            if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-                swapchainOutOfDate = true;
-            } else if (result != VK_SUCCESS) {
-                throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + result + ")");
+        synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+            try (MemoryStack stack = stackPush()) {
+                LongBuffer wait = stack.longs(acquireSemaphore);
+                IntBuffer stages = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+                PointerBuffer buffers = stack.pointers(enc.slotCommandHandle(slot));
+                LongBuffer signal = stack.longs(renderFinishedFor(image));
+                VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                        .pWaitSemaphores(wait).pWaitDstStageMask(stages)
+                        .pCommandBuffers(buffers).pSignalSemaphores(signal);
+                Blaze.trace("present soumission");
+                long pSubmit = System.nanoTime();
+                int presentSubmit = vkQueueSubmit(context.graphicsQueue(), submit, submitFence);
+                VkBlazeEncoder.Prof.submitNs += System.nanoTime() - pSubmit;
+                VkBlazeEncoder.Prof.submitCount++;
+                if (presentSubmit != VK_SUCCESS) {
+                    enc.dumpRing("present vkQueueSubmit resultat " + presentSubmit);
+                    BlazeResources.check(presentSubmit, "vkQueueSubmit (blaze present)");
+                }
+                enc.markPresentedFrame(slot);
+                enc.markSlotSubmitted(slot);
+                VkPresentInfoKHR presentInfo = VkPresentInfoKHR.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR).pWaitSemaphores(signal).swapchainCount(1)
+                        .pSwapchains(stack.longs(swapchain.handle())).pImageIndices(stack.ints(index));
+                long pKhr = System.nanoTime();
+                int result = vkQueuePresentKHR(context.graphicsQueue(), presentInfo);
+                VkBlazeEncoder.Prof.khrNs += System.nanoTime() - pKhr;
+                if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+                    swapchainOutOfDate = true;
+                } else if (result != VK_SUCCESS) {
+                    throw new IllegalStateException("vkQueuePresentKHR a echoue (VkResult " + result + ")");
+                }
             }
         }
         long pRel = System.nanoTime();
@@ -307,7 +314,9 @@ final class BlazePresenter implements AutoCloseable {
         Throwable error = workerError;
         if (error != null) {
             workerError = null;
-            throw new IllegalStateException("presentation Vulkan asynchrone en echec", error);
+            recoverAsync(error);
+            presentSync(view);
+            return;
         }
         Swapchain swapchain = ensureSwapchain();
         if (swapchain == null) {
@@ -399,6 +408,43 @@ final class BlazePresenter implements AutoCloseable {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * Echec de la presentation asynchrone (soumission ou present) : on arrete le thread de presentation,
+     * on remet les slots en vol a plat et on passe definitivement en presentation synchrone.
+     * Pas de Blaze.fail : les textures Vulkan du jeu restent valides, aucun repli OpenGL n'est declenche.
+     */
+    private void recoverAsync(Throwable error) {
+        asyncFailed = true;
+        LOG.warn("[XalVulkan] Blaze3D Vulkan : presentation asynchrone en echec, bascule en synchrone : "
+                + error);
+        enc.dumpRing("presentation asynchrone en echec " + error);
+        try {
+            stopWorker(true);
+        } catch (Throwable ignored) {
+        }
+        workerAborted = false;
+        workerStop = false;
+        workerOutOfDate = false;
+        workerError = null;
+        try {
+            synchronized (VkBlazeEncoder.QUEUE_LOCK) {
+                vkDeviceWaitIdle(vk);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            enc.resetSlotsAfterFailure();
+        } catch (Throwable ignored) {
+        }
+        try {
+            destroySwapchainCachesUnsafe();
+        } catch (Throwable ignored) {
+        }
+        cachedSwapchain = 0L;
+        swapchainOutOfDate = false;
+        presentedView = 0L;
     }
 
     private void workerLoop() {
@@ -501,6 +547,7 @@ final class BlazePresenter implements AutoCloseable {
                             + submitResult + ")");
                 }
                 submitted = true;
+                enc.markSlotSubmitted(job.slot);
                 long startedPresent = System.nanoTime();
                 int presentResult;
                 try (MemoryStack stack = stackPush()) {
@@ -540,6 +587,7 @@ final class BlazePresenter implements AutoCloseable {
                 if (result != VK_SUCCESS) {
                     throw new IllegalStateException("vkQueueSubmit (fence seule) a echoue (VkResult " + result + ")");
                 }
+                enc.markSlotSubmitted(job.slot);
             }
         }
     }

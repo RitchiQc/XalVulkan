@@ -208,6 +208,8 @@ final class BlazeResources {
         final ByteBuffer view;
         private ByteBuffer copyView;
         private boolean closed;
+        /** Generation des ecritures CPU (mapBuffer/copyToBuffer/repli) : invalide les ombres par slot. */
+        long cpuGeneration;
 
         /** Vue reutilisable pour les copies (thread de rendu uniquement) : evite un duplicate() par copie. */
         ByteBuffer copyView() {
@@ -282,6 +284,7 @@ final class BlazeResources {
 
         void revive() {
             closed = false;
+            cpuGeneration++;
         }
 
         void destroyNow() {

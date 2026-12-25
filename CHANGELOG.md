@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.75 (FIX laisses, icones GUI, robustesse presentation asynchrone)
+
+- **Laisses (Wandering Trader → lamas) corrigees** : `BlazeShaders.patchedOutputLocations` ignorait les qualificateurs d'interpolation ; `rendertype_leash.vsh` est le seul shader du jeu a declarer `flat out vec4 vertexColor` (et `flat in` cote fragment). La sortie etait absente de la table des locations et le fragment heritait d'un emplacement `64+n` (varying indefini → corde jaune/cyan/rose). Le motif accepte desormais `flat|smooth|noperspective` → l'emplacement reel est reutilise et la laisse retrouve sa couleur brune d'origine.
+- **Icones GUI (rangees de 32 items manquantes au-dela de 512 items cuits/frame)** : le clear de region utilisait la formule Y de VulkanMod (`texH - height - y`) alors que le backend rend avec viewport positif (`presentFlipV=true`) → c'etait la cellule miroir qui etait effacee ; `yVk = clamp(y)`. `clearDepthTexture` est null-safe.
+- **Presentation asynchrone — course de soumission** : `FrameSlot.submitted` + `markSlotSubmitted()` ; `cleanupAllSlotsAfterIdle()` et `awaitOtherSlotsForUpload()` ne reinitialisent plus le fence de jobs pas encore soumis par `xalvulkan-present` ; `resetSlotsAfterFailure()`.
+- **Echec de la presentation asynchrone** : `asyncFailed` + `recoverAsync()` arrete le thread worker, reinitialise les slots et bascule definitivement en presentation synchrone, au lieu de `Blaze.fail()` (qui provoquait `ClassCastException BlazeTexture → GlTexture` au repli OpenGL).
+- **Ombres des buffers mappes (GUI/items)** : seuil `BlazePass` porte de 16 Kio a 512 Kio (couvre les buffers de cuisson GUI/items 68 544 / 100 224 / 273 504 o) ; `vertexShadowGen` + `BlazeBuffer.cpuGeneration` (incremente dans `revive()`) : `shadowNow()` ne fait qu'un snapshot par ecriture CPU et par slot ; les submits de debug passent sous `QUEUE_LOCK`.
+
 ## 0.19.74 (perf CPU : présentation asynchrone sur thread dédié)
 
 - **Thread de présentation `xalvulkan-present`** : l'acquisition d'image, l'enregistrement du blit de présentation, `vkQueueSubmit` et `vkQueuePresentKHR` sortent du thread de rendu. Le thread de rendu clôture son CB de scène (transition de la sortie vers `SHADER_READ_ONLY_OPTIMAL` incluse) puis transmet un `PresentTicket` (slot, CB, fence) ; le thread de présentation acquiert l'image, enregistre un CB de blit dédié (pool de commandes propre), soumet `[CB scène, CB blit]` (fence = fence du slot) et présente. Objectif : retirer du thread critique les ~175 µs/frame de `presentCallUs` (`acquire 54 + submit 35 + khr 78`).
