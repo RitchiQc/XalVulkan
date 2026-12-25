@@ -90,7 +90,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         static long bufCreated, itemClosed, cleanupCalls, waitsOnDestroy;
         static long slotWaitNs, sodiumNs, sodiumN, frameMaxNs;
         static long waitCalls, swCopy, swPass, swUpload, swPool, sodiumMerges;
-        static long slotOpenWaitNs, uploadWaitNs, uploadWaits;
+        static long slotOpenWaitNs, uploadWaitNs, uploadWaits, lockWaitNs, lockWaitN;
         static final long[] SODIUM_REGIONS = new long[3];
         static final long[] SODIUM_DRAWS = new long[3];
         static final long[] SODIUM_INDICES = new long[3];
@@ -131,6 +131,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             passNs = passN = 0L;
             slotWaitNs = sodiumNs = sodiumN = frameMaxNs = 0L;
             slotOpenWaitNs = uploadWaitNs = uploadWaits = 0L;
+            lockWaitNs = lockWaitN = 0L;
             waitCalls = swCopy = swPass = swUpload = swPool = sodiumMerges = 0L;
             java.util.Arrays.fill(SODIUM_REGIONS, 0L);
             java.util.Arrays.fill(SODIUM_DRAWS, 0L);
@@ -187,6 +188,8 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .append(" slotOpenWaitUs=").append(f(slotOpenWaitNs, frameCount))
                     .append(" uploadWaitUs=").append(f(uploadWaitNs, frameCount))
                     .append(" uploadWaits=").append(Math.round(uploadWaits / fc))
+                    .append(" lockWaitUs=").append(f(lockWaitNs, frameCount))
+                    .append(" lockWaits=").append(Math.round(lockWaitN / fc))
                     .append(" deviceBuffers=").append(BlazeResources.deviceBuffersEnabled() ? 1 : 0)
                     .append(" sodiumUs=").append(f(sodiumNs, frameCount)).append('x').append(sodiumN / Math.max(1L, frameCount))
                     .append(" sodiumMerge=").append(Math.round(sodiumMerges / fc))
@@ -871,7 +874,12 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     void lockFrame() {
-        frameLock.lock();
+        if (!frameLock.tryLock()) {
+            long started = System.nanoTime();
+            frameLock.lock();
+            Prof.lockWaitNs += System.nanoTime() - started;
+            Prof.lockWaitN++;
+        }
     }
 
     void unlockFrame() {

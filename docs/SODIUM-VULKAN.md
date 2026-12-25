@@ -99,3 +99,9 @@ Lumiere : `lightUV = a_LightAndData.xy / 256.0`.
 - Fallback OOM : echec `vkAllocateMemory` device-local -> nouvelle tentative en memoire hote + log, sans repli OpenGL.
 - `BlazePass` : `LongBuffer` directs persistants pour les binds vertex (plus de `MemoryStack` par bind) ; traces de render pass construites seulement si `XALVULKAN_BLAZE_TRACE`.
 - A/B : `-Dxalvulkan.blaze.images=1..4` (images au-dela de minImageCount, defaut 2), `-Dxalvulkan.blaze.slots=2|3`, `-Dxalvulkan.present=immediate|mailbox|fifo`.
+## 0.19.73 (perf CPU)
+
+- Swapchain : `minImageCount + 3` images par defaut (`-Dxalvulkan.blaze.images=1..4` pour A/B).
+- SodiumVkTerrains : buffers directs persistants pour binds vertex/index et push constants, cache du dernier vertex/index buffer lie.
+- BlazePresenter : `VkRenderPassBeginInfo`, `VkViewport`, `VkRect2D` persistants liberes a la fermeture.
+- `xal-perf.txt` : `lockWaitUs`/`lockWaits` mesurent la contention sur `frameLock`.

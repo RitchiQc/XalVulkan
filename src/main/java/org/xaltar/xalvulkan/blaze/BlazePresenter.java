@@ -59,6 +59,10 @@ final class BlazePresenter implements AutoCloseable {
     private int presentCount;
     private int followUpFrame;
     private int sizeCheckSkip;
+    private final VkViewport.Buffer viewport = VkViewport.calloc(1);
+    private final VkRect2D.Buffer scissor = VkRect2D.calloc(1);
+    private final VkRenderPassBeginInfo beginInfo = VkRenderPassBeginInfo.calloc()
+            .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
 
     BlazePresenter(VkBlazeEncoder enc, VulkanContext context) {
         this.enc = enc;
@@ -188,25 +192,21 @@ final class BlazePresenter implements AutoCloseable {
         enc.transition(view.texture.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         long fb = framebuffer(image, format, width, height);
         enc.gpuBeginPass("present " + width + "x" + height);
+        beginInfo.renderPass(renderPass).framebuffer(fb);
+        beginInfo.renderArea(a -> a.offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height)));
+        vkCmdBeginRenderPass(cmd, beginInfo, VK_SUBPASS_CONTENTS_INLINE);
+        viewport.get(0).x(0f).y(0f).width(width).height(height).minDepth(0f).maxDepth(1f);
+        vkCmdSetViewport(cmd, 0, viewport);
+        scissor.get(0).offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height));
+        vkCmdSetScissor(cmd, 0, scissor);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         try (MemoryStack stack = stackPush()) {
-            VkRenderPassBeginInfo begin = VkRenderPassBeginInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
-                    .renderPass(renderPass).framebuffer(fb)
-                    .renderArea(a -> a.offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height)));
-            vkCmdBeginRenderPass(cmd, begin, VK_SUBPASS_CONTENTS_INLINE);
-            VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
-            viewport.get(0).x(0f).y(0f).width(width).height(height).minDepth(0f).maxDepth(1f);
-            vkCmdSetViewport(cmd, 0, viewport);
-            VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
-            scissor.get(0).offset(o -> o.x(0).y(0)).extent(e -> e.width(width).height(height));
-            vkCmdSetScissor(cmd, 0, scissor);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
                     stack.longs(descriptorSet), null);
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            vkCmdEndRenderPass(cmd);
-            enc.gpuEndPass();
         }
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+        enc.gpuEndPass();
         BlazeResources.check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (blaze present)");
         long submitFence = enc.slotFence(slot);
         try (MemoryStack stack = stackPush()) {
@@ -547,5 +547,8 @@ final class BlazePresenter implements AutoCloseable {
         if (descriptorPool != 0L) {
             vkDestroyDescriptorPool(vk, descriptorPool, null);
         }
+        beginInfo.free();
+        viewport.free();
+        scissor.free();
     }
 }

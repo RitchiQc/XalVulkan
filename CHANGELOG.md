@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.73 (perf CPU : images swapchain 3, binds/push constants Sodium persistants, structures present reutilisees, lockWaitUs)
+
+- **Swapchain** : nombre d'images par defaut porte a `minImageCount + 3` (au lieu de +2), apres mesure `images=3` -> `msFrame=0.67` contre `0.69` (`acquireUs` 104 -> 84) ; toujours surchargeable via `-Dxalvulkan.blaze.images=1..4`.
+- **SodiumVkTerrains** : `LongBuffer`/`ByteBuffer` directs persistants pour les binds vertex/index et les push constants par region, avec cache du dernier buffer lie (l'index partage n'est plus relie a chaque region).
+- **BlazePresenter** : `VkRenderPassBeginInfo`, `VkViewport` et `VkRect2D` persistants (plus de `calloc` par frame), liberes a la fermeture.
+- **Diagnostic** : `lockWaitUs` et `lockWaits` dans `xal-perf.txt` (temps d'attente reel sur `frameLock` via `tryLock`, contention uploads/render).
+
+
 ## 0.19.72 (garde-fous device-local + CPU : classification geometry/staging, fallback OOM, binds sans stack, images swapchain)
 
 - **Classification des buffers Sodium** : seuls les buffers de geometrie/index persistants (`GlBufferUsage.STATIC_DRAW`, arenes `GlBufferArena`) sont alloues en device-local ; les buffers de staging/streaming (`createImmutableBuffer` de `MappedStagingBuffer`/`GlBufferStreamer`, `allocateStorage` `STREAM_DRAW`) restent en memoire hote cachee. Objectif : conserver le gain GPU de `devicebuffers=1` sans le surcout CPU des ecritures/lectures BAR.

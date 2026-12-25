@@ -24,6 +24,7 @@ import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import net.minecraft.client.Minecraft;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
+import org.lwjgl.BufferUtils;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.*;
@@ -66,6 +67,10 @@ public final class SodiumVkTerrains {
                 boolean useBlockFaceCulling, boolean indexed);
     }
 
+    private static final LongBuffer BIND_VERTEX = BufferUtils.createLongBuffer(1);
+    private static final LongBuffer BIND_OFFSETS = BufferUtils.createLongBuffer(1);
+    private static final ByteBuffer PUSH_CONSTANTS =
+            BufferUtils.createByteBuffer(PUSH_BYTES).order(ByteOrder.nativeOrder());
     private static VulkanContext owner;
     private static final Matrix4f MVP = new Matrix4f();
     private static long setLayout;
@@ -174,6 +179,8 @@ public final class SodiumVkTerrains {
         int statRegions = 0;
         int statDraws = 0;
         long statIndices = 0L;
+        long lastVertex = 0L;
+        long lastIndex = 0L;
         try {
             int serial = encoder.frameSerial();
             int slotIndex = encoder.currentSlot();
@@ -235,17 +242,23 @@ public final class SodiumVkTerrains {
                 statRegions++;
                 statDraws += batch.size;
                 statIndices += writeIndirect(batch, indirectOffset);
-                try (MemoryStack stack = stackPush()) {
-                    vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertex.buffer), stack.longs(0L));
-                    vkCmdBindIndexBuffer(cmd, elements.buffer, 0L, VK_INDEX_TYPE_UINT32);
-                    ByteBuffer constants = stack.calloc(PUSH_BYTES).order(ByteOrder.nativeOrder());
-                    constants.putFloat(0, (region.getOriginX() - camera.intX) - camera.fracX);
-                    constants.putFloat(4, (region.getOriginY() - camera.intY) - camera.fracY);
-                    constants.putFloat(8, (region.getOriginZ() - camera.intZ) - camera.fracZ);
-                    constants.putFloat(12, cutout ? 1.0f : 0.0f);
-                    vkCmdPushConstants(cmd, pipelineLayout,
-                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, constants);
+                if (vertex.buffer != lastVertex) {
+                    BIND_VERTEX.put(0, vertex.buffer);
+                    BIND_OFFSETS.put(0, 0L);
+                    vkCmdBindVertexBuffers(cmd, 0, BIND_VERTEX, BIND_OFFSETS);
+                    lastVertex = vertex.buffer;
                 }
+                if (elements.buffer != lastIndex) {
+                    vkCmdBindIndexBuffer(cmd, elements.buffer, 0L, VK_INDEX_TYPE_UINT32);
+                    lastIndex = elements.buffer;
+                }
+                PUSH_CONSTANTS.putFloat(0, (region.getOriginX() - camera.intX) - camera.fracX);
+                PUSH_CONSTANTS.putFloat(4, (region.getOriginY() - camera.intY) - camera.fracY);
+                PUSH_CONSTANTS.putFloat(8, (region.getOriginZ() - camera.intZ) - camera.fracZ);
+                PUSH_CONSTANTS.putFloat(12, cutout ? 1.0f : 0.0f);
+                PUSH_CONSTANTS.position(0).limit(PUSH_BYTES);
+                vkCmdPushConstants(cmd, pipelineLayout,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PUSH_CONSTANTS);
                 vkCmdDrawIndexedIndirect(cmd, indirect.buffer, indirectOffset, batch.size,
                         INDIRECT_STRIDE);
                 encoder.countDraw();
