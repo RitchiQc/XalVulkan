@@ -145,7 +145,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         static long sumPasses, sumDraws, sumSets, sumSnaps;
         static long bufCreated, itemClosed, cleanupCalls, waitsOnDestroy;
         static long slotWaitNs, sodiumNs, sodiumN, frameMaxNs;
-        static long waitCalls, swCopy, swPass, swUpload, swPool, sodiumMerges;
+        static long waitCalls, swCopy, swPass, swUpload, swPool, sodiumMerges, doubleEndSkip;
         static long slotOpenWaitNs, uploadWaitNs, uploadWaits, lockWaitNs, lockWaitN;
         static final long[] SODIUM_REGIONS = new long[3];
         static final long[] SODIUM_DRAWS = new long[3];
@@ -190,7 +190,7 @@ final class VkBlazeEncoder implements CommandEncoder {
             slotWaitNs = sodiumNs = sodiumN = frameMaxNs = 0L;
             slotOpenWaitNs = uploadWaitNs = uploadWaits = 0L;
             lockWaitNs = lockWaitN = 0L;
-            waitCalls = swCopy = swPass = swUpload = swPool = sodiumMerges = 0L;
+            waitCalls = swCopy = swPass = swUpload = swPool = sodiumMerges = doubleEndSkip = 0L;
             java.util.Arrays.fill(SODIUM_REGIONS, 0L);
             java.util.Arrays.fill(SODIUM_DRAWS, 0L);
             java.util.Arrays.fill(SODIUM_INDICES, 0L);
@@ -268,6 +268,7 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .append(" deviceBuffers=").append(BlazeResources.deviceBuffersEnabled() ? 1 : 0)
                     .append(" sodiumUs=").append(f(sodiumNs, frameCount)).append('x').append(sodiumN / Math.max(1L, frameCount))
                     .append(" sodiumMerge=").append(Math.round(sodiumMerges / fc))
+                    .append(" doubleEndSkip=").append(doubleEndSkip)
                     .append(" waitCalls=").append(String.format(java.util.Locale.ROOT, "%.1f", waitCalls / fc))
                     .append(" waitCopy=").append(swCopy).append(" waitPass=").append(swPass)
                     .append(" waitUp=").append(swUpload).append(" waitPool=").append(swPool)
@@ -2170,14 +2171,33 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Fermeture logique d'une passe : la VkRenderPass reste ouverte pour fusionner la passe suivante. */
     void closePassDeferred(BlazePass pass) {
-        if (!deferredUploads.isEmpty()) {
-            endPassNow(pass);
+        if (pass.isEnded()) {
             return;
         }
-        deferredPass = pass;
+        if (deferredUploads.isEmpty()) {
+            deferredPass = pass;
+            return;
+        }
+        endPassNow(pass);
     }
 
+    /**
+     * Termine reellement la VkRenderPass. Les alias (deferredPass / lingeringPass) sont nettoyes AVANT
+     * d'executer les uploads differes : leur lambda appelle frame() -> finalizeDeferredPass(), qui ne doit
+     * jamais retrouver cette passe (double vkCmdEndRenderPass = crash natif amdvlk).
+     */
     private void endPassNow(BlazePass pass) {
+        if (deferredPass == pass) {
+            deferredPass = null;
+        }
+        if (lingeringPass == pass) {
+            lingeringPass = null;
+        }
+        if (!pass.markEnded()) {
+            Prof.doubleEndSkip++;
+            ring("endPassNow ignore : passe deja terminee");
+            return;
+        }
         try {
             vkCmdEndRenderPass(pass.cmd);
             gpuEndPass();

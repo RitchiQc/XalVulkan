@@ -54,6 +54,8 @@ final class BlazePass implements RenderPass {
     private boolean bound;
     private boolean dirty;
     private boolean closed;
+    /** VkRenderPass terminee (vkCmdEndRenderPass emis) : jamais deux fins pour une meme instance. */
+    private boolean ended;
     private Map<String, Long> views;
     private Map<String, Long> samplers;
     private Map<String, long[]> uniforms;
@@ -153,6 +155,19 @@ final class BlazePass implements RenderPass {
 
     private boolean usable() {
         return !closed && !Blaze.failed();
+    }
+
+    /** Marque la VkRenderPass terminee ; renvoie false si elle l'etait deja (double fin interdite). */
+    boolean markEnded() {
+        if (ended) {
+            return false;
+        }
+        ended = true;
+        return true;
+    }
+
+    boolean isEnded() {
+        return ended;
     }
 
     private void checkOpen() {
