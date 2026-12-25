@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.80 (perf : fusion des render passes consecutives + ecriture directe ombree des buffers)
+
+- **Fusion des render passes consecutives** : `BlazePass.close()` laisse la VkRenderPass ouverte (`VkBlazeEncoder.deferredPass`) ; la `createRenderPass` suivante sur la **meme cible** (memes image/vues couleur et profondeur, formats, dimensions, sans clear) est fusionnee dans la meme instance Vulkan (etat lie herite : pipeline, descriptor sets, vertex/index, viewport ; scissor remis plein cadre). La passe n'est reellement terminee (`vkCmdEndRenderPass`, `gpuEndPass`, `endRenderPass`/uploads differes) qu'a la premiere commande incompatible, commande hors passe (`frame()`), clear, rendu externe, fin de frame/present/soumission. Une frame de lobby charge (85 passes logiques dont 29 `entity_translucent`) passe a ~1 instance par groupe cible : GPU `entity_translucent` 201 us -> quelques us, `passTotUs` en forte baisse, moins de transitions/barrieres.
+- **`writeToBuffer` direct ombre par defaut** : pour les buffers geometriques (vertex/index) ecrits a l'offset 0 (<= 1 Mo), les octets sont copies dans l'arene d'ombres du slot (bind ulterieur sur l'ombre, comme `mapBuffer`) et dans la memoire du buffer, sans `vkCmdCopyBuffer` de staging ni barriere par ecriture : les passes consecutives ne sont plus coupees par des commandes GPU. Les uniformes gardent le snapshot paresseux au `setUniform` ; l'ecriture indirecte garde le staging.
+- **A/B** : `-Dxalvulkan.blaze.stageuniform` (ou `XALVULKAN_BLAZE_STAGEUNIFORM`) force l'ancien chemin staging (et donc sans fusion quand des copies s'intercalent) ; `-Dxalvulkan.blaze.nostageuniform` n'a plus d'effet (ecriture directe par defaut).
 ## 0.19.79 (perf CPU : voie de commande allegee)
 
 - **Etat CPU par buffer (fini les maps boxees)** : `BlazeResources.BlazeBuffer` porte `everMapped`, l'epoque d'ecriture CPU et les ombres par slot (handle/offset/generation/epoque) ; `VkBlazeEncoder` n'utilise plus de `HashSet` synchronise ni de `HashMap<Long,...>` pour `mappedBuffers`/`cpuWritten`/`vertexShadow*` (~200 lookups boxes par frame en moins sur `setVertexBuffer`/`setIndexBuffer`/`mapBuffer`).

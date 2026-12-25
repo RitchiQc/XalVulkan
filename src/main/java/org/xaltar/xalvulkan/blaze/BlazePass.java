@@ -34,19 +34,25 @@ final class BlazePass implements RenderPass {
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
     private final VkBlazeEncoder enc;
-    private final VkCommandBuffer cmd;
-    private final int width;
-    private final int height;
-    private final int colorFormat;
-    private final int depthFormat;
+    final VkCommandBuffer cmd;
+    final int width;
+    final int height;
+    final int colorFormat;
+    final int depthFormat;
+    /** Cible de la passe logique (pour la fusion dans la meme instance VkRenderPass). */
+    long renderPassHandle;
+    long colorImage;
+    long colorAttachmentId;
+    long depthImage;
+    long depthAttachmentId;
     private BlazePipelines.Pipeline pipeline;
     private long set;
     private boolean bound;
     private boolean dirty;
     private boolean closed;
-    private final Map<String, Long> views = new HashMap<>();
-    private final Map<String, Long> samplers = new HashMap<>();
-    private final Map<String, long[]> uniforms = new HashMap<>();
+    private Map<String, Long> views;
+    private Map<String, Long> samplers;
+    private Map<String, long[]> uniforms;
     private int bindTrace;
     private int bindTexTrace;
     private int bindOtherTrace;
@@ -63,7 +69,7 @@ final class BlazePass implements RenderPass {
     private BlazeResources.BlazeBuffer lastIndex;
     private int indexBytes = 2;
     private String lastTexture;
-    private final Map<String, String> viewLabels = new HashMap<>();
+    private Map<String, String> viewLabels;
     String targetLabel;
     private int scissorX;
     private int scissorY;
@@ -88,8 +94,56 @@ final class BlazePass implements RenderPass {
         this.height = height;
         this.colorFormat = colorFormat;
         this.depthFormat = depthFormat;
+        this.views = new HashMap<>();
+        this.samplers = new HashMap<>();
+        this.uniforms = new HashMap<>();
+        this.viewLabels = new HashMap<>();
         this.scissorW = width;
         this.scissorH = height;
+    }
+
+    /**
+     * Passe logique fusionnee dans la meme instance VkRenderPass : herite l'etat lie (pipeline,
+     * descriptor set, buffers vertex/index) qui persiste dans le command buffer, et remet le scissor
+     * plein cadre (etat dynamique) si necessaire.
+     */
+    BlazePass(VkBlazeEncoder enc, VkCommandBuffer cmd, int width, int height,
+            int colorFormat, int depthFormat, BlazePass inherit) {
+        this.enc = enc;
+        this.cmd = cmd;
+        this.width = width;
+        this.height = height;
+        this.colorFormat = colorFormat;
+        this.depthFormat = depthFormat;
+        this.views = inherit.views;
+        this.samplers = inherit.samplers;
+        this.uniforms = inherit.uniforms;
+        this.viewLabels = inherit.viewLabels;
+        this.pipeline = inherit.pipeline;
+        this.set = inherit.set;
+        this.bound = inherit.bound;
+        this.dirty = inherit.dirty;
+        this.lastVertex = inherit.lastVertex;
+        this.lastIndex = inherit.lastIndex;
+        this.indexBytes = inherit.indexBytes;
+        this.lastTexture = inherit.lastTexture;
+        this.vertexBound = inherit.vertexBound;
+        this.vertexSlot = inherit.vertexSlot;
+        this.vertexHandle = inherit.vertexHandle;
+        this.vertexOffset = inherit.vertexOffset;
+        this.indexBound = inherit.indexBound;
+        this.indexHandle = inherit.indexHandle;
+        this.indexOffset = inherit.indexOffset;
+        this.indexVkType = inherit.indexVkType;
+        boolean scissorWasFull = inherit.scissorX == 0 && inherit.scissorY == 0
+                && inherit.scissorW == width && inherit.scissorH == height;
+        this.scissorX = 0;
+        this.scissorY = 0;
+        this.scissorW = width;
+        this.scissorH = height;
+        if (!scissorWasFull) {
+            applyScissor();
+        }
     }
 
     private boolean usable() {
@@ -393,7 +447,7 @@ final class BlazePass implements RenderPass {
             return;
         }
         lastVertex = blaze;
-        if (blaze.everMapped && blaze.size() <= 524288) {
+        if (blaze.size() <= 524288 && (blaze.everMapped || blaze.cpuGeneration > 0L)) {
             enc.shadowNow(blaze);
         }
         long handle = enc.shadowHandle(blaze);
@@ -437,7 +491,7 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
             return;
         }
-        if (blaze.everMapped && blaze.size() <= 524288) {
+        if (blaze.size() <= 524288 && (blaze.everMapped || blaze.cpuGeneration > 0L)) {
             enc.shadowNow(blaze);
         }
         long handle = enc.shadowHandle(blaze);
@@ -898,9 +952,7 @@ final class BlazePass implements RenderPass {
         }
         closed = true;
         try {
-            vkCmdEndRenderPass(cmd);
-            enc.gpuEndPass();
-            enc.endRenderPass();
+            enc.closePassDeferred(this);
             enc.passDone();
         } finally {
             enc.unlockFrame();

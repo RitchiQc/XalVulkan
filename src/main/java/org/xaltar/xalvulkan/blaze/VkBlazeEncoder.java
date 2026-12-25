@@ -106,9 +106,11 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private int pendingPasses;
-    /** A/B : ecriture directe des writeToBuffer dans la memoire hote + ombres (sans copie de staging en CB). */
-    private static final boolean NO_STAGE_UNIFORM = System.getProperty("xalvulkan.blaze.nostageuniform") != null
-            || System.getenv("XALVULKAN_BLAZE_NOSTAGEUNIFORM") != null;
+    /** A/B : force l'ancien chemin staging de writeToBuffer (copie GPU par ecriture). */
+    private static final boolean STAGE_WRITE = System.getProperty("xalvulkan.blaze.stageuniform") != null
+            || System.getenv("XALVULKAN_BLAZE_STAGEUNIFORM") != null;
+    /** Taille max d'une ecriture directe ombree (au-dela : copie hote simple). */
+    private static final int DIRECT_WRITE_MAX = 1024 * 1024;
     /** Copies de staging en attente de barriere (une seule barriere par lot au lieu d'une par copie). */
     private boolean stagingDirty;
     /** Frames Vulkan en vol (pipelining CPU/GPU) : chaque slot a son CB, son fence, son pool et ses arenes. */
@@ -427,6 +429,8 @@ final class VkBlazeEncoder implements CommandEncoder {
     private final java.util.concurrent.locks.ReentrantLock frameLock = new java.util.concurrent.locks.ReentrantLock();
     private final List<Runnable> deferredUploads = new ArrayList<>();
     private long currentRenderPass;
+    /** Render pass Vulkan laissee ouverte apres close() pour fusionner la passe logique suivante. */
+    private BlazePass deferredPass;
     private int frameSerial;
     private GpuTextureView dummyView;
     private boolean cleaningUp;
@@ -622,6 +626,7 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Debut de frame paresseux : choisit un slot libre (2 frames en vol), attend son fence puis reinitialise CB/pool/arenes. */
     VkCommandBuffer frame() {
+        finalizeDeferredPass();
         if (!frameOpen) {
             openFrameLocked();
         }
@@ -1322,7 +1327,8 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .descriptorPool(slot.descriptorPool).pSetLayouts(stack.longs(pipeline.setLayout()));
             LongBuffer out = stack.mallocLong(1);
             int result = vkAllocateDescriptorSets(vk, info, out);
-            if (result == org.lwjgl.vulkan.VK11.VK_ERROR_OUT_OF_POOL_MEMORY && currentRenderPass == 0) {
+            if (result == org.lwjgl.vulkan.VK11.VK_ERROR_OUT_OF_POOL_MEMORY
+                    && (currentRenderPass == 0 || deferredPass != null)) {
                 ring("pool de descripteurs epuise (" + setsThisFrame + " sets) : soumission forcee");
                 Prof.swPool++;
                 submitAndWait();
@@ -1520,6 +1526,9 @@ final class VkBlazeEncoder implements CommandEncoder {
     void submitIfIdle() {
         lockFrame();
         try {
+            if (frameOpen) {
+                finalizeDeferredPassLocked();
+            }
             if (frameOpen && currentRenderPass == 0) {
                 submitAndWaitLocked();
             }
@@ -1563,6 +1572,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         lockFrame();
         try {
             closeLingeringPass();
+            if (frameOpen) {
+                finalizeDeferredPassLocked();
+            }
             if (frameOpen && currentRenderPass == 0) {
                 submitAndWaitLocked();
             }
@@ -1613,6 +1625,10 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     private void submitAndWaitLocked() { perfSubmits++;
         closeLingeringPass();
+        if (!frameOpen) {
+            return;
+        }
+        finalizeDeferredPassLocked();
         if (!frameOpen) {
             return;
         }
@@ -1742,6 +1758,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         currentRenderPass = 0;
         pendingPasses = 0;
         lingeringPass = null;
+        deferredPass = null;
         lingeringColor = 0L;
         lingeringDepth = 0L;
         closed = false;
@@ -1792,6 +1809,8 @@ final class VkBlazeEncoder implements CommandEncoder {
     /** Fin de frame apres soumission de la presentation : le slot reste en vol jusqu'a son fence. */
     void markPresentedFrame(int slot) {
         closeLingeringPass();
+        finalizeDeferredPass();
+        deferredPass = null;
         slots[slot].fencePending = true;
         slots[slot].submitted = false;
         frameOpen = false;
@@ -1819,15 +1838,16 @@ final class VkBlazeEncoder implements CommandEncoder {
 
     /** Rendu externe (dynamic rendering) entre deux render passes : verrouille la frame et transitionne la cible. */
     BlazeVulkanBridge.External beginExternal(String label) {
-        closeLingeringPass();
-        if (currentRenderPass != 0) {
-            throw new IllegalStateException("render pass Blaze3D ouverte : rendu externe impossible");
-        }
-        if (targetColor == null) {
-            throw new IllegalStateException("aucune cible Blaze3D connue");
-        }
         lockFrame();
         try {
+            closeLingeringPass();
+            finalizeDeferredPassLocked();
+            if (currentRenderPass != 0) {
+                throw new IllegalStateException("render pass Blaze3D ouverte : rendu externe impossible");
+            }
+            if (targetColor == null) {
+                throw new IllegalStateException("aucune cible Blaze3D connue");
+            }
             frame();
             flushStagingBarrier();
             transition(targetColor.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -1987,20 +2007,55 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
+    /** Fermeture logique d'une passe : la VkRenderPass reste ouverte pour fusionner la passe suivante. */
+    void closePassDeferred(BlazePass pass) {
+        if (!deferredUploads.isEmpty()) {
+            endPassNow(pass);
+            return;
+        }
+        deferredPass = pass;
+    }
+
+    private void endPassNow(BlazePass pass) {
+        try {
+            vkCmdEndRenderPass(pass.cmd);
+            gpuEndPass();
+        } finally {
+            endRenderPass();
+        }
+    }
+
+    /** Termine la render pass Vulkan laissee ouverte (passe incompatible, commande hors passe, fin de frame). */
+    void finalizeDeferredPass() {
+        if (deferredPass == null) {
+            return;
+        }
+        if (frameLock.isHeldByCurrentThread()) {
+            finalizeDeferredPassLocked();
+        } else {
+            lockFrame();
+            try {
+                finalizeDeferredPassLocked();
+            } finally {
+                unlockFrame();
+            }
+        }
+    }
+
+    private void finalizeDeferredPassLocked() {
+        BlazePass pass = deferredPass;
+        if (pass == null) {
+            return;
+        }
+        deferredPass = null;
+        endPassNow(pass);
+    }
+
     private RenderPass beginPass(GpuTextureView colorView, OptionalInt clearColor,
             GpuTextureView depthView, OptionalDouble clearDepth, String tag) {
         countPass();
         closeLingeringPass();
         lockFrame();
-        flushStagingBarrier();
-        if (Blaze.traceEnabled()) {
-            Blaze.trace("render pass " + colorView.getWidth(0) + "x" + colorView.getHeight(0) + " -> "
-                    + colorView.texture().getLabel());
-        }
-        if (passCount++ == 0) {
-            LOG.info("Blaze3D Vulkan : premiere render pass " + colorView.getWidth(0) + "x"
-                    + colorView.getHeight(0));
-        }
         BlazeTextures.BlazeTextureView cv = (BlazeTextures.BlazeTextureView) colorView;
         BlazeTextures.BlazeTexture ct = cv.texture;
         BlazeTextures.BlazeTexture dt = null;
@@ -2011,22 +2066,53 @@ final class VkBlazeEncoder implements CommandEncoder {
             dt = dv.texture;
             depthAttachment = attachmentView(dv);
         }
-        targetColor = ct;
-        targetColorView = cv;
-        targetDepth = dt;
-        targetDepthView = dv;
         int width = cv.getWidth(0);
         int height = cv.getHeight(0);
         int depthFormat = dt == null ? 0 : dt.vkFormat;
         boolean clearC = clearColor.isPresent();
         boolean clearD = dt != null && clearDepth.isPresent();
+        long colorAttachment = attachmentView(cv);
+        if (deferredPass != null && !clearC && !clearD && !stagingDirty && deferredUploads.isEmpty()) {
+            BlazePass previous = deferredPass;
+            long depthImage = dt == null ? 0L : dt.image;
+            if (previous.colorImage == ct.image && previous.colorAttachmentId == colorAttachment
+                    && previous.depthImage == depthImage && previous.depthAttachmentId == depthAttachment
+                    && previous.width == width && previous.height == height
+                    && previous.colorFormat == ct.vkFormat && previous.depthFormat == depthFormat) {
+                BlazePass merged = new BlazePass(this, previous.cmd, width, height, ct.vkFormat, depthFormat, previous);
+                merged.targetLabel = ct.getLabel();
+                merged.renderPassHandle = previous.renderPassHandle;
+                merged.colorImage = ct.image;
+                merged.colorAttachmentId = colorAttachment;
+                merged.depthImage = depthImage;
+                merged.depthAttachmentId = depthAttachment;
+                targetColor = ct;
+                targetColorView = cv;
+                targetDepth = dt;
+                targetDepthView = dv;
+                deferredPass = merged;
+                return merged;
+            }
+        }
+        finalizeDeferredPassLocked();
+        flushStagingBarrier();
+        if (Blaze.traceEnabled()) {
+            Blaze.trace("render pass " + width + "x" + height + " -> " + ct.getLabel());
+        }
+        if (passCount++ == 0) {
+            LOG.info("Blaze3D Vulkan : premiere render pass " + width + "x" + height);
+        }
+        targetColor = ct;
+        targetColorView = cv;
+        targetDepth = dt;
+        targetDepthView = dv;
         long renderPass = renderPassFor(ct.vkFormat, depthFormat, clearC, clearD);
         VkCommandBuffer buffer = frame();
         transition(ct.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         if (dt != null) {
             transition(dt.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         }
-        long fb = framebuffer(renderPass, attachmentView(cv), depthAttachment, width, height);
+        long fb = framebuffer(renderPass, colorAttachment, depthAttachment, width, height);
         if (GPU_TIME) {
             gpuBeginPass((tag == null || tag.isBlank() ? "" : tag + " / ") + ct.getLabel()
                     + " " + width + "x" + height + (clearC ? " C" : "") + (clearD ? " D" : ""));
@@ -2069,6 +2155,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
         BlazePass created = new BlazePass(this, buffer, width, height, ct.vkFormat, depthFormat);
         created.targetLabel = ct.getLabel();
+        created.renderPassHandle = renderPass;
+        created.colorImage = ct.image;
+        created.colorAttachmentId = colorAttachment;
+        created.depthImage = dt == null ? 0L : dt.image;
+        created.depthAttachmentId = depthAttachment;
         return created;
     }
 
@@ -2126,6 +2217,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         lockFrame();
         try {
             closeLingeringPass();
+            finalizeDeferredPassLocked();
             if (currentRenderPass != 0) {
                 return;
             }
@@ -2224,24 +2316,25 @@ final class VkBlazeEncoder implements CommandEncoder {
             if (length <= 0) {
                 return;
             }
-            if (!NO_STAGE_UNIFORM && currentRenderPass == 0 && (dstOffset & 3L) == 0 && (length & 3) == 0
+            int usage = buffer.usage();
+            boolean geometry = (usage & (BlazeState.BUFFER_VERTEX | BlazeState.BUFFER_INDEX)) != 0;
+            if (!STAGE_WRITE) {
+                if (geometry && dstOffset == 0L && length <= DIRECT_WRITE_MAX && activeSlot >= 0
+                        && writeShadowed(buffer, length, data)) {
+                    return;
+                }
+                if ((usage & BlazeState.BUFFER_INDIRECT) != 0 && currentRenderPass == 0
+                        && (dstOffset & 3L) == 0 && (length & 3) == 0 && stageToBuffer(buffer, dstOffset, length, data)) {
+                    return;
+                }
+                writeHost(buffer, dstOffset, length, data, geometry);
+                return;
+            }
+            if (currentRenderPass == 0 && (dstOffset & 3L) == 0 && (length & 3) == 0
                     && stageToBuffer(buffer, dstOffset, length, data)) {
                 return;
             }
-            ByteBuffer source = data.duplicate();
-            ByteBuffer target = buffer.view.duplicate();
-            target.position((int) dstOffset);
-            if (source.hasArray()) {
-                target.put(source.array(), source.arrayOffset() + source.position(), length);
-            } else {
-                int limit = source.limit();
-                source.limit(source.position() + length);
-                target.put(source);
-                source.limit(limit);
-            }
-            buffer.cpuGeneration++;
-            snapshotBuffer(buffer);
-            buffer.cpuWrittenEpoch = cpuWrittenEpoch;
+            writeHost(buffer, dstOffset, length, data, true);
         } catch (Throwable error) {
             Blaze.fail(new IllegalStateException("Blaze3D Vulkan writeToBuffer : " + error, error));
         } finally {
@@ -2333,6 +2426,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         lockFrame();
         try {
             closeLingeringPass();
+            finalizeDeferredPassLocked();
             if (currentRenderPass != 0 || source.view == null || destination.view == null || length <= 0
                     || sourceOffset < 0L || destinationOffset < 0L
                     || sourceOffset + length > source.view.capacity()
@@ -2378,6 +2472,83 @@ final class VkBlazeEncoder implements CommandEncoder {
         } finally {
             unlockFrame();
         }
+    }
+
+    /** Reserve {@code need} octets (alignes 256) dans l'arene d'ombres du slot ; cree une arene si besoin. */
+    private long snapshotArenaAlloc(FrameSlot slot, long need) {
+        if (need <= 0L || need > SNAPSHOT_BYTES - 256L) {
+            return -1L;
+        }
+        long aligned = (slot.snapshotCursor + 255L) & ~255L;
+        if (slot.uniformSnapshot == null || aligned + need > slot.uniformSnapshot.size()) {
+            if (slot.uniformSnapshot != null) {
+                slot.graveyard.add(slot.uniformSnapshot);
+                snapshotsThisFrame++;
+            }
+            slot.uniformSnapshot = new BlazeResources.BlazeBuffer(context,
+                    BlazeState.BUFFER_UNIFORM | BlazeState.BUFFER_MAP_WRITE | BlazeState.BUFFER_VERTEX | BlazeState.BUFFER_INDEX,
+                    SNAPSHOT_BYTES, null);
+            slot.snapshotCursor = 0L;
+            aligned = 0L;
+            slot.snapshotDst = null;
+        }
+        slot.snapshotCursor = aligned + need;
+        return aligned;
+    }
+
+    /** Ecriture CPU simple (uniformes, buffers non geometriques) : snapshot paresseux au setUniform. */
+    private void writeHost(BlazeResources.BlazeBuffer buffer, long dstOffset, int length, ByteBuffer data,
+            boolean wholeShadow) {
+        ByteBuffer target = buffer.view.duplicate();
+        target.position((int) dstOffset);
+        ByteBuffer source = data.duplicate();
+        source.limit(source.position() + length);
+        target.put(source);
+        buffer.cpuGeneration++;
+        buffer.cpuWrittenEpoch = cpuWrittenEpoch;
+        if (wholeShadow) {
+            snapshotBuffer(buffer);
+        }
+    }
+
+    /**
+     * Ecriture directe d'un buffer geometrique (vertex/index, offset 0) : octets copies dans l'arene
+     * d'ombres du slot (bind ulterieur sur cette ombre, comme mapBuffer) et dans la memoire du buffer.
+     * Aucun vkCmdCopyBuffer : les passes consecutives peuvent rester ouvertes pour fusion.
+     */
+    private boolean writeShadowed(BlazeResources.BlazeBuffer buffer, int length, ByteBuffer data) {
+        int slotIndex = activeSlot;
+        if (slotIndex < 0) {
+            return false;
+        }
+        FrameSlot slot = slots[slotIndex];
+        long need = ((long) length + 255L) & ~255L;
+        long aligned = snapshotArenaAlloc(slot, need);
+        if (aligned < 0L) {
+            return false;
+        }
+        ByteBuffer dst = slot.snapshotDst;
+        if (dst == null) {
+            dst = slot.uniformSnapshot.view.duplicate();
+            slot.snapshotDst = dst;
+        }
+        dst.limit(dst.capacity());
+        dst.position((int) aligned);
+        ByteBuffer shadowSrc = data.duplicate();
+        shadowSrc.limit(shadowSrc.position() + length);
+        dst.put(shadowSrc);
+        ByteBuffer target = buffer.view.duplicate();
+        target.position(0);
+        ByteBuffer hostSrc = data.duplicate();
+        hostSrc.limit(hostSrc.position() + length);
+        target.put(hostSrc);
+        buffer.cpuGeneration++;
+        buffer.cpuWrittenEpoch = cpuWrittenEpoch;
+        buffer.shadowEpoch[slotIndex] = slot.shadowEpoch;
+        buffer.shadowGen[slotIndex] = buffer.cpuGeneration;
+        buffer.shadowHandle[slotIndex] = slot.uniformSnapshot.buffer;
+        buffer.shadowOffset[slotIndex] = aligned;
+        return true;
     }
 
     private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;
@@ -3243,6 +3414,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     void endFrame() {
         frameOpen = false;
         activeSlot = -1;
+        deferredPass = null;
         cpuWrittenEpoch++;
         stagingDirty = false;
         deferredUploads.clear();
