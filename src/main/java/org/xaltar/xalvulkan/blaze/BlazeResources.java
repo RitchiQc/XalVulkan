@@ -237,6 +237,13 @@ final class BlazeResources {
         private final boolean preferDeviceLocal;
         /** Generation des ecritures CPU (mapBuffer/copyToBuffer/repli) : invalide les ombres par slot. */
         long cpuGeneration;
+        /** Etat CPU par buffer (remplace les ensembles/maps boxees du cache d'ombres de l'encodeur). */
+        boolean everMapped;
+        int cpuWrittenEpoch;
+        final long[] shadowGen = {-1L, -1L, -1L, -1L};
+        final long[] shadowHandle = new long[4];
+        final long[] shadowOffset = new long[4];
+        final int[] shadowEpoch = new int[4];
 
         /** Vue reutilisable pour les copies (thread de rendu uniquement) : evite un duplicate() par copie. */
         ByteBuffer copyView() {

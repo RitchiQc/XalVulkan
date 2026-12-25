@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.79 (perf CPU : voie de commande allegee)
+
+- **Etat CPU par buffer (fini les maps boxees)** : `BlazeResources.BlazeBuffer` porte `everMapped`, l'epoque d'ecriture CPU et les ombres par slot (handle/offset/generation/epoque) ; `VkBlazeEncoder` n'utilise plus de `HashSet` synchronise ni de `HashMap<Long,...>` pour `mappedBuffers`/`cpuWritten`/`vertexShadow*` (~200 lookups boxes par frame en moins sur `setVertexBuffer`/`setIndexBuffer`/`mapBuffer`).
+- **Une seule barriere pour les copies de staging** : `writeToBuffer` n'emet plus un `vkCmdPipelineBarrier` par copie (~107/frame) ; une `VkMemoryBarrier` unique est emise avant le prochain consommateur (render pass / rendu externe / fin de frame). `stageBufferCopy` (pont `BlazeVulkanBridge.uploadBuffer`) garde sa barriere immediate.
+- **Cache de descriptor sets a cle primitive** : plus de `StringBuilder`/`String` ni de boxing par `cachedSet` (~100/frame) ; signature `long[]` + table ouverte (`DescCache`) par slot ; la cle inclut toujours handle de buffer + taille.
+- **Fast-paths de passes** : dernier render pass / framebuffer / vues d'attachment en cache direct sans boxing ; label GPU construit uniquement si `GPU_TIME` ; `bindTexture` ne recalcule plus les libelles de trace ni ne marque `dirty` si vue/sampler inchanges ; `setUniform` ne marque plus `dirty` si la liaison est identique.
+- **A/B** : `-Dxalvulkan.blaze.nostageuniform` (ou `XALVULKAN_BLAZE_NOSTAGEUNIFORM`) ecrit `writeToBuffer` directement en memoire hote + ombres/snapshots (sans copie de staging en CB).
 ## 0.19.78 (perf CPU : plus de drain GPU en pleine frame)
 
 - **Soumission/attente synchrone `vkQueueWaitIdle` en pleine frame supprimee en jeu normal** : `passDone()` declenchait `submitAndWait()` des que `PASS_BATCH` (64) passes etaient atteintes dans la frame. Or une frame de jeu sur serveur charge (joueurs translucides, GUI, atlas, entites, Sodium) depasse 64 passes (~74) : chaque frame etait coupee en deux soumissions avec attente GPU complete au milieu (`waitIdleUs=366`, `cleanupUs=176`, `submits=2`, `waitPass=1/frame`) et le GPU restait inactif ensuite. `PASS_BATCH` par defaut porte a **512** ; le garde-fou reste actif pour les frames pathologiques de bake d'atlas (milliers de passes).

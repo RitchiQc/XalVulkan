@@ -132,7 +132,9 @@ final class BlazePass implements RenderPass {
         set = enc.descriptorSet(pipeline);
         dirty = true;
         bound = false;
-        Blaze.trace("pipeline lie " + renderPipeline.getLocation());
+        if (Blaze.traceEnabled()) {
+            Blaze.trace("pipeline lie " + renderPipeline.getLocation());
+        }
         if (GTRACE && targetLabel != null && (targetLabel.contains("UI items atlas")
                 || String.valueOf(renderPipeline.getLocation()).contains("glint")
                 || String.valueOf(renderPipeline.getLocation()).contains("item_entity"))) {
@@ -171,12 +173,19 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("texture ou sampler etranger au backend Vulkan"));
             return;
         }
-        views.put(name, view.view);
-        samplers.put(name, blaze.handle);
-        lastTexture = view.texture.getLabel() + " " + view.texture.getWidth(0) + "x" + view.texture.getHeight(0)
-                + " sampler(maxLod=" + blaze.getMaxLod() + " min=" + blaze.getMinFilter() + ")";
+        Long prevView = views.put(name, view.view);
+        Long prevSampler = samplers.put(name, blaze.handle);
+        if (prevView == null || prevView != view.view || prevSampler == null || prevSampler != blaze.handle) {
+            dirty = true;
+        }
+        if (DUMP_ON) {
+            lastTexture = view.texture.getLabel() + " " + view.texture.getWidth(0) + "x" + view.texture.getHeight(0)
+                    + " sampler(maxLod=" + blaze.getMaxLod() + " min=" + blaze.getMinFilter() + ")";
+        }
         if ("Sampler0".equals(name)) {
-            viewLabels.put(name, lastTexture + " mips=" + view.texture.getMipLevels());
+            if (DUMP_ON) {
+                viewLabels.put(name, lastTexture + " mips=" + view.texture.getMipLevels());
+            }
             if (view.texture.getLabel() != null && view.texture.getLabel().contains("UI items atlas")) {
                 atlasTexture = view.texture;
                 if (DUMP_ATLAS) {
@@ -201,7 +210,6 @@ final class BlazePass implements RenderPass {
                     + view.texture.getHeight(0) + " pipeline " + (pipeline == null ? "?"
                     : pipeline.source().getLocation()));
         }
-        dirty = true;
     }
 
     @Override
@@ -230,14 +238,17 @@ final class BlazePass implements RenderPass {
             slot = new long[3];
             uniforms.put(name, slot);
         }
+        boolean changed = true;
         if (pipeline != null && pipeline.texelBinding(name) >= 0) {
+            changed = slot[0] != buffer.buffer || slot[1] != slice.offset() || slot[2] != slice.length();
             slot[0] = buffer.buffer;
             slot[1] = slice.offset();
             slot[2] = slice.length();
-        } else if (enc.cpuWritten(buffer.buffer)) {
+        } else if (enc.cpuWritten(buffer)) {
             enc.snapshotUniformInto(buffer, slice.offset(), slice.length(), slot);
         } else {
             // ecrit via l'arene de staging (copie GPU ordonnee dans le CB) ou inchange : liaison directe, zero copie
+            changed = slot[0] != buffer.buffer || slot[1] != slice.offset() || slot[2] != slice.length();
             slot[0] = buffer.buffer;
             slot[1] = slice.offset();
             slot[2] = slice.length();
@@ -256,7 +267,9 @@ final class BlazePass implements RenderPass {
             }
             dumpUbo(name, buffer, slice.offset(), slice.length());
         }
-        dirty = true;
+        if (changed) {
+            dirty = true;
+        }
     }
 
     private float[] projDump;
@@ -380,12 +393,11 @@ final class BlazePass implements RenderPass {
             return;
         }
         lastVertex = blaze;
-        if (enc.wasMapped(blaze.buffer) && blaze.size() <= 524288) {
+        if (blaze.everMapped && blaze.size() <= 524288) {
             enc.shadowNow(blaze);
         }
-        long[] shadow = enc.vertexShadow(blaze.buffer);
-        long handle = shadow != null ? shadow[0] : blaze.buffer;
-        long offset = shadow != null ? shadow[1] : 0L;
+        long handle = enc.shadowHandle(blaze);
+        long offset = enc.shadowOffset(blaze);
         if (vertexBound && vertexSlot == slot && vertexHandle == handle && vertexOffset == offset) {
             return;
         }
@@ -425,12 +437,11 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
             return;
         }
-        if (enc.wasMapped(blaze.buffer) && blaze.size() <= 524288) {
+        if (blaze.everMapped && blaze.size() <= 524288) {
             enc.shadowNow(blaze);
         }
-        long[] shadow = enc.vertexShadow(blaze.buffer);
-        long handle = shadow != null ? shadow[0] : blaze.buffer;
-        long offset = shadow != null ? shadow[1] : 0L;
+        long handle = enc.shadowHandle(blaze);
+        long offset = enc.shadowOffset(blaze);
         int vkType = BlazeState.indexType(type.bytes);
         lastIndex = blaze;
         indexBytes = type.bytes;
@@ -667,12 +678,11 @@ final class BlazePass implements RenderPass {
         try {
             java.nio.ByteBuffer vdBase = lastVertex == null ? null : lastVertex.view;
             boolean shadowed = false;
-            if (lastVertex != null) {
-                long[] sh = enc.vertexShadow(lastVertex.buffer);
-                java.nio.ByteBuffer sv = enc.vertexShadowView(lastVertex.buffer);
-                if (sh != null && sv != null) {
+            if (lastVertex != null && enc.shadowValid(lastVertex)) {
+                java.nio.ByteBuffer sv = enc.vertexShadowView(lastVertex);
+                if (sv != null) {
                     java.nio.ByteBuffer dup = sv.duplicate();
-                    int off = (int) sh[1];
+                    int off = (int) enc.shadowOffset(lastVertex);
                     int size = (int) Math.max(1L, Math.min(lastVertex.size(), dup.capacity() - off));
                     dup.position(off);
                     dup.limit(off + size);
@@ -682,12 +692,11 @@ final class BlazePass implements RenderPass {
             }
             java.nio.ByteBuffer idBase = lastIndex == null ? null : lastIndex.view;
             boolean idxShadowed = false;
-            if (lastIndex != null) {
-                long[] sh = enc.vertexShadow(lastIndex.buffer);
-                java.nio.ByteBuffer sv = enc.vertexShadowView(lastIndex.buffer);
-                if (sh != null && sv != null) {
+            if (lastIndex != null && enc.shadowValid(lastIndex)) {
+                java.nio.ByteBuffer sv = enc.vertexShadowView(lastIndex);
+                if (sv != null) {
                     java.nio.ByteBuffer dup = sv.duplicate();
-                    int off = (int) sh[1];
+                    int off = (int) enc.shadowOffset(lastIndex);
                     int size = (int) Math.max(1L, Math.min(lastIndex.size(), dup.capacity() - off));
                     dup.position(off);
                     dup.limit(off + size);
