@@ -60,6 +60,9 @@ final class VkBlazeEncoder implements CommandEncoder {
     static final boolean SUBMIT_EACH = System.getenv("XALVULKAN_BLAZE_SUBMIT_EACH") != null;
     private static final boolean NO_PASS = System.getenv("XALVULKAN_BLAZE_NOPASS") != null;
     private static final boolean NO_LOAD = System.getenv("XALVULKAN_BLAZE_NOLOAD") != null;
+    /** Verifie la vivacite des handles (render pass / attachments / framebuffers) avant le driver (-Dxalvulkan.blaze.handlecheck). */
+    private static final boolean HANDLE_CHECK = System.getProperty("xalvulkan.blaze.handlecheck") != null
+            || System.getenv("XALVULKAN_BLAZE_HANDLECHECK") != null;
     /** Timestamps GPU par render pass (-Dxalvulkan.blaze.gputime=1 ou XALVULKAN_BLAZE_GPUTIME=1) -> %TEMP%/xal-gputime.txt. */
     static final boolean GPU_TIME = gpuTimeEnabled();
     private static boolean gpuTimeEnabled() {
@@ -422,11 +425,19 @@ final class VkBlazeEncoder implements CommandEncoder {
     private int lastSlot = -1;
     private volatile boolean frameOpen;
     private boolean closed;
-    private final Map<Long, Integer> layouts = new HashMap<>();
-    private final Map<Long, Integer> layoutAspects = new HashMap<>();
+    /** Maps de layouts en acces concurrent (creation de textures vs cleanup differe). */
+    private final Map<Long, Integer> layouts = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Long, Integer> layoutAspects = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Long, Long> renderPasses = new HashMap<>();
     private final Map<FbKey, Long> framebuffers = new HashMap<>();
     private final Map<Long, Long> attachmentViews = new HashMap<>();
+    /** Registres optionnels (HANDLE_CHECK) : un handle detruit ne doit jamais atteindre le driver. */
+    private final Set<Long> liveAttachmentViews = HANDLE_CHECK
+            ? java.util.concurrent.ConcurrentHashMap.newKeySet() : null;
+    private final Set<Long> liveFramebuffers = HANDLE_CHECK
+            ? java.util.concurrent.ConcurrentHashMap.newKeySet() : null;
+    private final Set<Long> liveRenderPasses = HANDLE_CHECK
+            ? java.util.concurrent.ConcurrentHashMap.newKeySet() : null;
     /** Fast-paths sans boxing des caches de passes (le dernier render pass / framebuffer / vue se repete). */
     private long lastRenderPassKey = -1L;
     private long lastRenderPassHandle;
@@ -798,6 +809,15 @@ final class VkBlazeEncoder implements CommandEncoder {
     }
 
     private void cleanupSlot(FrameSlot slot) {
+        lockFrame();
+        try {
+            cleanupSlotLocked(slot);
+        } finally {
+            unlockFrame();
+        }
+    }
+
+    private void cleanupSlotLocked(FrameSlot slot) {
         readGpuTimings(slot);
         List<AutoCloseable> items = new ArrayList<>(slot.graveyard);
         slot.graveyard.clear();
@@ -1063,37 +1083,76 @@ final class VkBlazeEncoder implements CommandEncoder {
         layoutAspects.remove(handle);
     }
 
-    /** Oublie une image/vue detruite (layout + framebuffers susceptibles de la referencer). */
+    /**
+     * Oublie une image detruite : retire de la caisse ses vues d'attachment et ses framebuffers, puis les detruit
+     * dans l'ordre framebuffers -> vues. Appele uniquement depuis le cleanup differe (thread de rendu, apres
+     * attente du slot ou du GPU) : aucune commande en vol ne doit encore referencer ces objets.
+     */
     void forget(long handle) {
-        if (RING_ENABLED) {
-            ring("forget image " + handle + " (caches framebuffers=" + framebuffers.size()
-                    + " attachmentViews=" + attachmentViews.size() + ")");
-        }
-        layouts.remove(handle);
-        layoutAspects.remove(handle);
-        invalidateDescriptors();
-        if (!framebuffers.isEmpty() || !attachmentViews.isEmpty()) {
-            List<Long> fbs = new ArrayList<>(framebuffers.values());
-            List<Long> views = new ArrayList<>(attachmentViews.values());
-            framebuffers.clear();
-            attachmentViews.clear();
+        lockFrame();
+        try {
+            if (RING_ENABLED) {
+                ring("forget image " + handle + " (caches framebuffers=" + framebuffers.size()
+                        + " attachmentViews=" + attachmentViews.size() + ")");
+            }
+            layouts.remove(handle);
+            layoutAspects.remove(handle);
+            invalidateDescriptors();
+            if (attachmentViews.isEmpty()) {
+                return;
+            }
+            Set<Long> imageViews = null;
+            List<Long> views = null;
+            Iterator<Map.Entry<Long, Long>> viewIt = attachmentViews.entrySet().iterator();
+            while (viewIt.hasNext()) {
+                Map.Entry<Long, Long> entry = viewIt.next();
+                if (entry.getKey() / 31L == handle) {
+                    if (imageViews == null) {
+                        imageViews = new HashSet<>();
+                        views = new ArrayList<>();
+                    }
+                    imageViews.add(entry.getValue());
+                    views.add(entry.getValue());
+                    viewIt.remove();
+                    if (HANDLE_CHECK) {
+                        liveAttachmentViews.remove(entry.getValue());
+                    }
+                }
+            }
+            List<Long> fbs = null;
+            if (imageViews != null && !framebuffers.isEmpty()) {
+                Iterator<Map.Entry<FbKey, Long>> fbIt = framebuffers.entrySet().iterator();
+                while (fbIt.hasNext()) {
+                    Map.Entry<FbKey, Long> entry = fbIt.next();
+                    FbKey key = entry.getKey();
+                    if (imageViews.contains(key.colorView())
+                            || (key.depthView() != 0L && imageViews.contains(key.depthView()))) {
+                        if (fbs == null) {
+                            fbs = new ArrayList<>();
+                        }
+                        fbs.add(entry.getValue());
+                        fbIt.remove();
+                        if (HANDLE_CHECK) {
+                            liveFramebuffers.remove(entry.getValue());
+                        }
+                    }
+                }
+            }
             lastFbHandle = 0L;
             java.util.Arrays.fill(attachmentCacheKeys, 0L);
             java.util.Arrays.fill(attachmentCacheValues, 0L);
-            Runnable destroy = () -> {
+            if (fbs != null) {
                 for (long framebuffer : fbs) {
                     vkDestroyFramebuffer(vk, framebuffer, null);
                 }
+            }
+            if (views != null) {
                 for (long attachment : views) {
                     vkDestroyImageView(vk, attachment, null);
                 }
-            };
-            if (anyFrameInFlight()) {
-                enqueueDestroy(destroy);
-            } else {
-                vkDeviceWaitIdle(vk);
-                destroy.run();
             }
+        } finally {
+            unlockFrame();
         }
     }
 
@@ -1225,6 +1284,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             BlazeResources.check(vkCreateRenderPass(vk, info, null, out), "vkCreateRenderPass (blaze)");
             long handle = out.get(0);
             renderPasses.put(key, handle);
+            if (HANDLE_CHECK) {
+                liveRenderPasses.add(handle);
+            }
             lastRenderPassKey = key;
             lastRenderPassHandle = handle;
             return handle;
@@ -1257,6 +1319,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             long handle = out.get(0);
             attachmentViews.put(key, handle);
             cacheAttachment(key, handle);
+            if (HANDLE_CHECK) {
+                liveAttachmentViews.add(handle);
+            }
             return handle;
         }
     }
@@ -1285,6 +1350,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             long handle = out.get(0);
             attachmentViews.put(key, handle);
             cacheAttachment(key, handle);
+            if (HANDLE_CHECK) {
+                liveAttachmentViews.add(handle);
+            }
             return handle;
         }
     }
@@ -1300,6 +1368,13 @@ final class VkBlazeEncoder implements CommandEncoder {
             rememberFramebuffer(renderPass, colorView, depthView, width, height, existing);
             return existing;
         }
+        if (HANDLE_CHECK) {
+            verifyHandle("vkCreateFramebuffer", "renderPass", renderPass, liveRenderPasses);
+            verifyHandle("vkCreateFramebuffer", "colorAttachment", colorView, liveAttachmentViews);
+            if (depthView != 0L) {
+                verifyHandle("vkCreateFramebuffer", "depthAttachment", depthView, liveAttachmentViews);
+            }
+        }
         try (MemoryStack stack = stackPush()) {
             LongBuffer views = stack.mallocLong(depthView != 0 ? 2 : 1);
             views.put(0, colorView);
@@ -1313,9 +1388,22 @@ final class VkBlazeEncoder implements CommandEncoder {
             BlazeResources.check(vkCreateFramebuffer(vk, info, null, out), "vkCreateFramebuffer (blaze)");
             long handle = out.get(0);
             framebuffers.put(key, handle);
+            if (HANDLE_CHECK) {
+                liveFramebuffers.add(handle);
+            }
             rememberFramebuffer(renderPass, colorView, depthView, width, height, handle);
             return handle;
         }
+    }
+
+    /** HANDLE_CHECK : refuse un handle detruit avant d'appeler le driver (crash natif amdvlk sinon). */
+    private static void verifyHandle(String where, String role, long handle, Set<Long> live) {
+        if (live == null || live.contains(handle)) {
+            return;
+        }
+        String message = "Blaze3D Vulkan : handle " + role + " detruit utilise par " + where + " (" + handle + ")";
+        Blaze.ring(message);
+        throw new IllegalStateException(message);
     }
 
     private void rememberFramebuffer(long renderPass, long colorView, long depthView, int width, int height,
@@ -1494,21 +1582,42 @@ final class VkBlazeEncoder implements CommandEncoder {
         return view;
     }
 
-    /** Detruit la vue texel eventuelle d'un buffer detruit. */
+    /** Detruit la vue texel eventuelle d'un buffer detruit (cleanup differe, sous verrou). */
     void forgetBuffer(long buffer) {
-        Long view = texelViews.remove(buffer);
-        if (view != null) {
-            vkDestroyBufferView(vk, view, null);
+        lockFrame();
+        try {
+            Long view = texelViews.remove(buffer);
+            if (view != null) {
+                vkDestroyBufferView(vk, view, null);
+            }
+            invalidateDescriptors();
+        } finally {
+            unlockFrame();
         }
-        invalidateDescriptors();
     }
 
     /** Purge les caches de descriptor sets (ressource detruite : les handles peuvent etre recycles). */
     void invalidateDescriptors() {
-        for (FrameSlot slot : slots) {
-            slot.setCache.clear();
-            slot.descriptorStale = true;
+        lockFrame();
+        try {
+            for (FrameSlot slot : slots) {
+                slot.setCache.clear();
+                slot.descriptorStale = true;
+            }
+        } finally {
+            unlockFrame();
         }
+    }
+
+    /** Sampler detruit : invalide les sets puis detruit le handle apres attente GPU (differe, thread de rendu). */
+    void destroySampler(long handle) {
+        destroyOrDefer(() -> {
+            invalidateDescriptors();
+            synchronized (QUEUE_LOCK) {
+                vkDeviceWaitIdle(vk);
+            }
+            vkDestroySampler(vk, handle, null);
+        });
     }
 
     private long dummyViewHandle() {
@@ -1622,7 +1731,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         }
     }
 
-    /** Attend le fence d'un slot avant sa reutilisation (pipelining 2 frames). */
+    /**
+     * Attend le fence des autres slots avant une ecriture CPU (uploads Sodium, thread ouvrier).
+     * Aucune remise a zero ni cleanup ici : le thread de rendu libere le slot a sa reutilisation
+     * (les destructions differees ne doivent jamais s'executer sur un thread ouvrier).
+     */
     private void awaitOtherSlotsForUpload() {
         Prof.uploadWaits++;
         for (int i = 0; i < SLOTS; i++) {
@@ -1638,10 +1751,6 @@ final class VkBlazeEncoder implements CommandEncoder {
             long waited = System.nanoTime() - pW;
             Prof.slotWaitNs += waited;
             Prof.uploadWaitNs += waited;
-            BlazeResources.check(vkResetFences(vk, slot.fence), "vkResetFences (upload)");
-            slot.fencePending = false;
-            slot.submitted = false;
-            cleanupSlot(slot);
         }
     }
 
@@ -1800,6 +1909,11 @@ final class VkBlazeEncoder implements CommandEncoder {
         framebuffers.clear();
         attachmentViews.clear();
         texelViews.clear();
+        if (HANDLE_CHECK) {
+            liveRenderPasses.clear();
+            liveAttachmentViews.clear();
+            liveFramebuffers.clear();
+        }
         lastRenderPassKey = -1L;
         lastRenderPassHandle = 0L;
         lastFbHandle = 0L;
@@ -2008,23 +2122,36 @@ final class VkBlazeEncoder implements CommandEncoder {
     void beginReusablePass(String tag, GpuTextureView colorView, GpuTextureView depthView) {
         BlazeTextures.BlazeTextureView cv = (BlazeTextures.BlazeTextureView) colorView;
         BlazeTextures.BlazeTextureView dv = depthView == null ? null : (BlazeTextures.BlazeTextureView) depthView;
-        long colorAttachment = attachmentView(cv);
-        long depthAttachment = dv == null ? 0L : attachmentView(dv);
-        int width = cv.getWidth(0);
-        int height = cv.getHeight(0);
-        if (lingeringPass != null && lingeringColor == colorAttachment && lingeringDepth == depthAttachment
-                && lingeringWidth == width && lingeringHeight == height) {
-            Prof.sodiumMerges++;
+        long colorAttachment;
+        long depthAttachment;
+        int width;
+        int height;
+        boolean reuse;
+        lockFrame();
+        try {
+            colorAttachment = attachmentView(cv);
+            depthAttachment = dv == null ? 0L : attachmentView(dv);
+            width = cv.getWidth(0);
+            height = cv.getHeight(0);
+            reuse = lingeringPass != null && lingeringColor == colorAttachment
+                    && lingeringDepth == depthAttachment && lingeringWidth == width && lingeringHeight == height;
+            if (reuse) {
+                Prof.sodiumMerges++;
+            }
+        } finally {
+            unlockFrame();
+        }
+        if (reuse) {
             return;
         }
         closeLingeringPass();
         RenderPass pass = beginCustomPass(tag, colorView, depthView);
         if (pass instanceof BlazePass blazePass) {
             lingeringPass = blazePass;
-            lingeringColor = colorAttachment;
-            lingeringDepth = depthAttachment;
-            lingeringWidth = width;
-            lingeringHeight = height;
+            lingeringColor = blazePass.colorAttachmentId;
+            lingeringDepth = blazePass.depthAttachmentId;
+            lingeringWidth = blazePass.width;
+            lingeringHeight = blazePass.height;
         }
     }
 
@@ -3484,6 +3611,11 @@ final class VkBlazeEncoder implements CommandEncoder {
             vkDestroyRenderPass(vk, renderPass, null);
         }
         renderPasses.clear();
+        if (HANDLE_CHECK) {
+            liveFramebuffers.clear();
+            liveAttachmentViews.clear();
+            liveRenderPasses.clear();
+        }
         lastRenderPassKey = -1L;
         lastRenderPassHandle = 0L;
         lastFbHandle = 0L;

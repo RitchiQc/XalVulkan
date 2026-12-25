@@ -553,11 +553,24 @@ public final class Blaze {
         action.run();
     }
 
-    /** Une image/vue detruite : purge son layout et les framebuffers associes. */
+    /** Une image detruite : retire et detruit ses framebuffers/vues d'attachment (cleanup differe, thread de rendu). */
     static void forget(long handle) {
         VkBlazeEncoder current = encoder;
         if (current != null) {
             current.forget(handle);
+        }
+    }
+
+    /** Sampler detruit : purge les caches de sets et detruit le handle apres attente GPU (differe). */
+    static void destroySampler(long handle) {
+        VkBlazeEncoder current = encoder;
+        if (current != null) {
+            current.destroySampler(handle);
+            return;
+        }
+        VulkanContext context = context();
+        if (context != null) {
+            org.lwjgl.vulkan.VK10.vkDestroySampler(context.device(), handle, null);
         }
     }
 

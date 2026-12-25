@@ -143,14 +143,16 @@ final class BlazeTextures {
             if (context != null) {
                 Blaze.destroyLater(() -> {
                     LIVE_TEXTURES.remove(this);
+                    long imageHandle = image;
+                    long memoryHandle = memory;
+                    Blaze.forget(imageHandle);
                     for (BlazeTextureView open : new java.util.ArrayList<>(openViews)) {
                         open.destroyHandle();
                     }
                     openViews.clear();
-                    Blaze.forget(image);
                     if (!KEEP_IMAGES) {
-                        vkDestroyImage(context.device(), image, null);
-                        vkFreeMemory(context.device(), memory, null);
+                        vkDestroyImage(context.device(), imageHandle, null);
+                        vkFreeMemory(context.device(), memoryHandle, null);
                         LIVE_IMAGES.decrementAndGet();
                         LIVE_BYTES.addAndGet(-(long) Math.max(1, getWidth(0)) * Math.max(1, getHeight(0)) * 4L);
                     }
@@ -231,7 +233,7 @@ final class BlazeTextures {
             VulkanContext context = Blaze.context();
             if (context != null) {
                 Blaze.destroyLater(() -> {
-                    Blaze.forget(view);
+                    Blaze.invalidateDescriptors();
                     destroyHandle();
                 });
             }
