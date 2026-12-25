@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.77 (FIX icones des items enchantes dans l'inventaire ouvert, un objet enchante en main)
+
+- **Icones d'items enchantes invisibles** (inventaire ouvert + objet enchante tenu en main : les icones des items enchantes — inventaire, hotbar et liste d'items — disparaissaient) : cause dans le cache de descriptor sets de `VkBlazeEncoder`. Pour les UBO dynamiques, la cle du set (`cachedSet0`) ne contenait que la **taille** du binding, pas le **handle du buffer** : les buffers `Projection` (rendu monde / entite GUI du modele joueur / projection "items" du bake d'atlas) ont tous la meme taille, donc la passe `glint` (et `item_entity_translucent_cull`) de l'entite GUI dessinee par l'inventaire — qui tient l'item enchante — etait mise en cache puis reutilisee pour le bake de l'atlas avec le mauvais buffer `Projection` ; l'icone partait hors de sa cellule et la cellule restait vide. La cle inclut desormais `u[0]` (handle du buffer) en plus de `u[2]` (taille).
+- **Diagnostic** : trace ciblee du bake GUI/atlas (passes, pipelines, scissor, `clearRegion`) active par `XALVULKAN_BLAZE_GTRACE=1` (desactivee par defaut, tres verbeuse).
 ## 0.19.76 (FIX crash en cours de partie : plus de repli OpenGL, recuperation du device Vulkan)
 
 - **Plus aucun repli OpenGL en cours de partie** : `Blaze.fail()` ne remet plus `GlDevice` dans `RenderSystem` une fois le backend actif. C'etait la cause du crash `ClassCastException: BlazeTextureView cannot be cast to net.minecraft.class_11391` (le jeu et les mods tenaient des cibles/textures creees sur le device Vulkan). Le repli OpenGL historique reste reserve aux echecs **avant activation** (installation au demarrage).

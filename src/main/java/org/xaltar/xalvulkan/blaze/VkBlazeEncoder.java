@@ -21,6 +21,8 @@ import static org.lwjgl.vulkan.VK10.*;
 final class VkBlazeEncoder implements CommandEncoder {
     /** Presentation asynchrone (thread dedie "xalvulkan-present") : acquire/submit/present hors thread de rendu. */
     static final boolean PRESENT_THREAD = presentThreadEnabled();
+    /** Trace ciblee du bake GUI (atlas UI items) : XALVULKAN_BLAZE_GTRACE=1. */
+    static final boolean GTRACE = System.getenv("XALVULKAN_BLAZE_GTRACE") != null;
     /** Serialise les acces hote a la queue (soumissions du jeu et du thread de presentation). */
     static final Object QUEUE_LOCK = new Object();
     /** Anneau de diagnostic (xal-blaze-ring.txt en cas de device lost) : chaines construites seulement si actif. */
@@ -698,7 +700,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     private static final int[] NO_INTS = new int[0];
 
     /**
-     * Set de descripteurs par etat (pipeline + textures/samplers + texels + tailles des UBO) : les UBO sont en
+     * Set de descripteurs par etat (pipeline + textures/samplers + texels + handle et taille des UBO) : les UBO sont en
      * UNIFORM_BUFFER_DYNAMIC (offset dans l'arene passe au bind), donc deux draws qui ne different que par les
      * offsets des uniformes reutilisent le meme set. Cache vide a chaque frame (le pool de descripteurs est reset).
      */
@@ -730,7 +732,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                 key.append('x').append(u == null ? -1L : u[0]).append(',').append(u == null ? -1L : u[1]).append(';');
             } else {
                 long[] u = uniformValues.get(name);
-                key.append('u').append(u == null ? -1L : u[2]).append(';');
+                // Le handle du buffer fait partie de la cle : deux buffers de meme taille
+                // (ex. Projection du monde, de l'entite GUI et de l'atlas items) ne doivent pas partager un set.
+                key.append('u').append(u == null ? -1L : u[0]).append(',').append(u == null ? -1L : u[2]).append(';');
             }
         }
         FrameSlot slot = slots[activeSlot];
@@ -1863,6 +1867,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             layouts.put(dt.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         }
         beginRenderPass(renderPass);
+        if (GTRACE && (ct.getLabel().contains("UI items atlas") || (tag != null && tag.toLowerCase().contains("glint")))) {
+            LOG.info("Blaze3D gtr: pass tag=" + tag + " target=" + ct.getLabel() + " depth="
+                    + (dt == null ? "none" : dt.getLabel()) + " clearC=" + clearC + " clearD=" + clearD);
+        }
         if (RING_ENABLED) {
             ring("pass " + width + "x" + height + " fmt " + ct.vkFormat + " depth " + depthFormat + " rp " + renderPass
                     + " fb " + fb + " colorView " + attachmentView(cv) + " depthView " + depthAttachment
@@ -1948,6 +1956,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             // y est en convention GL (0 en bas) ; notre rendu est stocke a l'envers (viewport positif +
             // flip V au present) : la ligne Vulkan vaut donc directement y (pas d'inversion VulkanMod).
             int yVk = Math.max(0, Math.min(texH - height, y));
+            if (GTRACE) {
+                LOG.info("Blaze3D gtr: clearRegion " + ct.getLabel() + " x=" + x + " y=" + y + " w=" + width
+                        + " h=" + height + " tex=" + texW + "x" + texH + " yVk=" + yVk);
+            }
             try (MemoryStack stack = stackPush()) {
                 VkRect2D.Buffer full = VkRect2D.calloc(1, stack);
                 full.get(0).offset(o -> o.x(0).y(0)).extent(e -> e.width(texW).height(texH));

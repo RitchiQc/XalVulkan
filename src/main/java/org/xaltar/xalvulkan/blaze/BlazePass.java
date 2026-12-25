@@ -29,6 +29,7 @@ final class BlazePass implements RenderPass {
     private static final boolean NO_SPRITE_BLIT = System.getenv("XALVULKAN_BLAZE_NOSPRITEBLIT") != null;
     private static final boolean QUAD_TRACE = System.getenv("XALVULKAN_BLAZE_QUADTRACE") != null;
     private static final boolean NO_SCISSOR = System.getenv("XALVULKAN_BLAZE_NOSCISSOR") != null;
+    private static final boolean GTRACE = System.getenv("XALVULKAN_BLAZE_GTRACE") != null;
     private static final boolean POS_VIEW = System.getenv("XALVULKAN_BLAZE_POSVIEW") != null;
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
@@ -132,6 +133,14 @@ final class BlazePass implements RenderPass {
         dirty = true;
         bound = false;
         Blaze.trace("pipeline lie " + renderPipeline.getLocation());
+        if (GTRACE && targetLabel != null && (targetLabel.contains("UI items atlas")
+                || String.valueOf(renderPipeline.getLocation()).contains("glint")
+                || String.valueOf(renderPipeline.getLocation()).contains("item_entity"))) {
+            LOG.info("Blaze3D gtr: pipe " + renderPipeline.getLocation() + " target " + targetLabel
+                    + " depthTest " + pipeline.source().getDepthTestFunction() + " write " + pipeline.source().isWriteDepth()
+                    + " blend " + pipeline.source().getBlendFunction().orElse(null) + " cull " + pipeline.source().isCull()
+                    + " scissor " + scissorX + "," + scissorY + " " + scissorW + "x" + scissorH);
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle());
         try (MemoryStack stack = stackPush()) {
             VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
@@ -325,6 +334,11 @@ final class BlazePass implements RenderPass {
         scissorY = Math.max(0, y);
         scissorW = Math.max(0, Math.min(width, this.width - scissorX));
         scissorH = Math.max(0, Math.min(height, this.height - scissorY));
+        if (GTRACE && targetLabel != null && targetLabel.contains("UI items atlas")) {
+            LOG.info("Blaze3D gtr: scissor " + x + "," + y + " " + width + "x" + height + " -> vk "
+                    + scissorX + "," + scissorY + " " + scissorW + "x" + scissorH + " target " + targetLabel
+                    + " pass " + this.width + "x" + this.height);
+        }
         applyScissor();
     }
 
