@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.83 (perf : dumps de trace par passe coutaient ~1 us par bind)
+
+- **Cause du cout `vbind` (~216 us/frame serveur)** : les blocs de trace de `BlazePass` (`vdump++ < 3` avec 32 `String.format("%02x")` + `StringBuilder`/duplicate, `bindTrace++ < 6` vertex/index, `scissorTrace++ < 12`, `drawTrace++ < 8`) n'etaient pas conditionnes par `Blaze.traceEnabled()` et leurs compteurs repartent a zero a chaque `BlazePass` (donc a chaque passe logique, meme fusionnee). Mesure avec `-Dxalvulkan.blaze.bindtime` : `vbindPreUs=0 vbindNativeUs=0` (preparation + appel Vulkan natif negligeables) alors que `vbindTotUs` valait 40 us en local. Apres garde `TRACE_ON = Blaze.traceEnabled()` : `vbindTotUs` 40 -> **6 us** et `msFrame` 0,36 -> **0,26 ms** en local.
+- **Diagnostic** : `-Dxalvulkan.blaze.bindtime` (ou `XALVULKAN_BLAZE_BINDTIME`) ajoute `vbindPreUs`, `vbindNativeUs`, `vbindDiagN` dans `xal-perf.txt` ; sans le flag, aucun surcout.
 ## 0.19.82 (perf : reutilisation d'ombre d'index a capacite)
 
 - **Ombre d'index a capacite (allocation multiple de 1 Kio)** : le test d'egalite stricte de 0.19.81 ne couvrait pas les tailles variables (0 hit local). Desormais un buffer d'index (<= 64 Kio) alloue une capacite arrondie au Kio dans l'arene ; toute ecriture ulterieure dont la taille tient dans cette capacite et dont le prefixe (`ByteBuffer.mismatch`) est identique reutilise la meme ombre/offset, en etendant en place les octets supplementaires (ombre + copie hote). Le bind d'index herite d'une passe fusionnee est alors saute.

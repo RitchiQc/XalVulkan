@@ -30,6 +30,10 @@ final class BlazePass implements RenderPass {
     private static final boolean QUAD_TRACE = System.getenv("XALVULKAN_BLAZE_QUADTRACE") != null;
     private static final boolean NO_SCISSOR = System.getenv("XALVULKAN_BLAZE_NOSCISSOR") != null;
     private static final boolean GTRACE = System.getenv("XALVULKAN_BLAZE_GTRACE") != null;
+    private static final boolean BIND_TIME = System.getProperty("xalvulkan.blaze.bindtime") != null
+            || System.getenv("XALVULKAN_BLAZE_BINDTIME") != null;
+    /** Trace texte active (XALVULKAN_BLAZE_TRACE) : les compteurs de trace par passe ne doivent rien couter sinon. */
+    private static final boolean TRACE_ON = Blaze.traceEnabled();
     private static final boolean POS_VIEW = System.getenv("XALVULKAN_BLAZE_POSVIEW") != null;
     private static final org.xaltar.xallib.log.XalLog LOG =
             org.xaltar.xallib.log.XalLog.forTag("XalVulkan");
@@ -405,7 +409,7 @@ final class BlazePass implements RenderPass {
         if (!usable() || NO_SCISSOR) {
             return;
         }
-        if (scissorTrace++ < 12) {
+        if (TRACE_ON && scissorTrace++ < 12) {
             Blaze.trace("scissor " + x + " " + y + " " + width + " " + height);
         }
         scissorX = Math.max(0, x);
@@ -457,12 +461,14 @@ final class BlazePass implements RenderPass {
             Blaze.fail(new IllegalStateException("buffer etranger au backend Vulkan"));
             return;
         }
+        long bT0 = BIND_TIME ? System.nanoTime() : 0L;
         lastVertex = blaze;
         if (blaze.size() <= 524288 && (blaze.everMapped || blaze.cpuGeneration > 0L)) {
             enc.shadowNow(blaze);
         }
         long handle = enc.shadowHandle(blaze);
         long offset = enc.shadowOffset(blaze);
+        long bT1 = BIND_TIME ? System.nanoTime() : 0L;
         if (vertexBound && vertexSlot == slot && vertexHandle == handle && vertexOffset == offset) {
             return;
         }
@@ -473,10 +479,16 @@ final class BlazePass implements RenderPass {
         org.lwjgl.system.MemoryUtil.memPutLong(BIND_RAW, handle);
         org.lwjgl.system.MemoryUtil.memPutLong(BIND_RAW_OFFSETS, offset);
         nvkCmdBindVertexBuffers(cmd, slot, 1, BIND_RAW, BIND_RAW_OFFSETS);
-        if (bindTrace++ < 6) {
+        if (BIND_TIME) {
+            long bT2 = System.nanoTime();
+            VkBlazeEncoder.Prof.vbindPreNs += bT1 - bT0;
+            VkBlazeEncoder.Prof.vbindNativeNs += bT2 - bT1;
+            VkBlazeEncoder.Prof.vbindDiagN++;
+        }
+        if (TRACE_ON && bindTrace++ < 6) {
             Blaze.trace("bind vertex slot " + slot + " stride-size " + blaze.size());
         }
-        if (vdump++ < 3) {
+        if (TRACE_ON && vdump++ < 3) {
             StringBuilder sb = new StringBuilder("vbuf " + blaze.size() + " :");
             java.nio.ByteBuffer data = blaze.view.duplicate();
             for (int i = 0; i < 32 && i < data.capacity(); i++) {
@@ -518,7 +530,7 @@ final class BlazePass implements RenderPass {
         indexOffset = offset;
         indexVkType = vkType;
         vkCmdBindIndexBuffer(cmd, handle, offset, vkType);
-        if (bindTrace++ < 6) {
+        if (TRACE_ON && bindTrace++ < 6) {
             Blaze.trace("bind index bytes " + type.bytes + " size " + blaze.size());
         }
     }
@@ -903,7 +915,7 @@ final class BlazePass implements RenderPass {
         if (!flush() || NO_DRAW) {
             return;
         }
-        if (drawTrace++ < 8) {
+        if (TRACE_ON && drawTrace++ < 8) {
             Blaze.trace("draw " + vertexCount + " first " + firstVertex);
         }
         if (QUAD_TRACE) {

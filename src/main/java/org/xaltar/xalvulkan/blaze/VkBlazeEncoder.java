@@ -137,6 +137,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     static final class Prof {
         static long shadowNs, shadowN, uniformNs, uniformN, setNs, setN, dynNs, dynN, drawNs, drawN;
         static long bindNs, bindN, setUniNs, setUniN, vbindNs, vbindN, writeNs, writeN, stagingN, frameNs, frameCount;
+    static long vbindPreNs, vbindNativeNs, vbindDiagN;
         static long mapN, fenceN, fenceNs, passNs, passN;
         static long sumPasses, sumDraws, sumSets, sumSnaps;
         static long bufCreated, itemClosed, cleanupCalls, waitsOnDestroy;
@@ -180,6 +181,7 @@ final class VkBlazeEncoder implements CommandEncoder {
         static void reset() {
             shadowNs = shadowN = uniformNs = uniformN = setNs = setN = dynNs = dynN = drawNs = drawN = 0L;
             bindNs = bindN = setUniNs = setUniN = vbindNs = vbindN = writeNs = writeN = stagingN = 0L;
+        vbindPreNs = vbindNativeNs = vbindDiagN = 0L;
             mapN = fenceN = fenceNs = 0L;
             passNs = passN = 0L;
             slotWaitNs = sodiumNs = sodiumN = frameMaxNs = 0L;
@@ -281,6 +283,9 @@ final class VkBlazeEncoder implements CommandEncoder {
                     .append(" writeTotUs=").append(f(writeNs, frameCount))
                     .append(" passTotUs=").append(f(passNs, frameCount))
                     .append(" gpuUs=").append(f(gpuTotalNs, frameCount))
+                    .append(" vbindPreUs=").append(f(vbindPreNs, Math.max(1L, vbindDiagN)))
+                    .append(" vbindNativeUs=").append(f(vbindNativeNs, Math.max(1L, vbindDiagN)))
+                    .append(" vbindDiagN=").append(vbindDiagN / Math.max(1L, frameCount))
                     .append(" mem=").append(memInfo == null ? "?" : memInfo);
             try {
                 java.nio.file.Files.writeString(java.nio.file.Path.of(
@@ -309,6 +314,9 @@ final class VkBlazeEncoder implements CommandEncoder {
             if (GPU_TIME || gpuTotalNs > 0L) {
                 StringBuilder gpu = new StringBuilder("frames=").append(frameCount)
                         .append(" gpuUs=").append(f(gpuTotalNs, frameCount))
+                    .append(" vbindPreUs=").append(f(vbindPreNs, Math.max(1L, vbindDiagN)))
+                    .append(" vbindNativeUs=").append(f(vbindNativeNs, Math.max(1L, vbindDiagN)))
+                    .append(" vbindDiagN=").append(vbindDiagN / Math.max(1L, frameCount))
                         .append(" passes=").append(Math.round(gpuPassN / fc))
                         .append(" C=clear D=profondeur")
                         .append(System.lineSeparator());
