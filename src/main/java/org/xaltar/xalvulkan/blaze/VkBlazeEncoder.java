@@ -698,6 +698,8 @@ final class VkBlazeEncoder implements CommandEncoder {
                                 + " draws=" + perfDraws + " sets=" + perfSets
                                 + " updDesc=" + perfUpdateDesc + " snaps=" + perfSnapshots
                                 + " submits=" + perfSubmits + " binds=" + perfBinds
+                                + " idxCalls=" + idxCalls + " idxReuse=" + idxReuse
+                                + " idxBucketMiss=" + idxBucketMiss + " idxPrefixMiss=" + idxPrefixMiss
                                 + System.lineSeparator());
             } catch (Exception ignored) {
             }
@@ -709,6 +711,10 @@ final class VkBlazeEncoder implements CommandEncoder {
             perfSnapshots = 0;
             perfSubmits = 0;
             perfBinds = 0;
+            idxCalls = 0;
+            idxReuse = 0;
+            idxBucketMiss = 0;
+            idxPrefixMiss = 0;
         }
         snapshotsThisFrame = 0;
         setsThisFrame = 0;
@@ -2545,13 +2551,31 @@ final class VkBlazeEncoder implements CommandEncoder {
         if (length <= 65536 && (buffer.usage() & BlazeState.BUFFER_INDEX) != 0
                 && (buffer.usage() & BlazeState.BUFFER_VERTEX) == 0
                 && buffer.shadowEpoch[slotIndex] == slot.shadowEpoch
-                && buffer.shadowGen[slotIndex] == buffer.cpuGeneration && buffer.shadowHandle[slotIndex] != 0L
-                && sameBytes(buffer, length, data)) {
-            // Index identique a l'ecriture precedente de la frame : meme ombre, le bind sera saute si herite.
-            buffer.cpuWrittenEpoch = cpuWrittenEpoch;
-            return true;
+                && buffer.shadowGen[slotIndex] == buffer.cpuGeneration && buffer.shadowHandle[slotIndex] != 0L) {
+            idxCalls++;
+            int oldLen = buffer.shadowLength[slotIndex];
+            int cap = buffer.shadowCapacity[slotIndex];
+            boolean canExtend = length <= oldLen
+                    || buffer.shadowHandle[slotIndex] == slot.uniformSnapshot.buffer;
+            if (length <= cap && canExtend) {
+                int common = Math.min(oldLen, length);
+                if (samePrefix(buffer, common, data)) {
+                    if (length > oldLen) {
+                        extendShadow(slot, buffer, slotIndex, oldLen, length, data);
+                        buffer.shadowLength[slotIndex] = length;
+                    }
+                    idxReuse++;
+                    buffer.cpuWrittenEpoch = cpuWrittenEpoch;
+                    return true;
+                }
+                idxPrefixMiss++;
+            } else {
+                idxBucketMiss++;
+            }
         }
-        long need = ((long) length + 255L) & ~255L;
+        boolean indexOnly = (buffer.usage() & BlazeState.BUFFER_INDEX) != 0
+                && (buffer.usage() & BlazeState.BUFFER_VERTEX) == 0;
+        long need = indexOnly ? ((long) length + 1023L) & ~1023L : ((long) length + 255L) & ~255L;
         long aligned = snapshotArenaAlloc(slot, need);
         if (aligned < 0L) {
             return false;
@@ -2577,10 +2601,38 @@ final class VkBlazeEncoder implements CommandEncoder {
         buffer.shadowGen[slotIndex] = buffer.cpuGeneration;
         buffer.shadowHandle[slotIndex] = slot.uniformSnapshot.buffer;
         buffer.shadowOffset[slotIndex] = aligned;
+        buffer.shadowLength[slotIndex] = length;
+        buffer.shadowCapacity[slotIndex] = indexOnly ? (int) need : 0;
         return true;
     }
 
-    private static boolean sameBytes(BlazeResources.BlazeBuffer buffer, int length, ByteBuffer data) {
+    /** Etend une ombre d'index existante (meme bucket 256 o) pour les octets supplementaires. */
+    private void extendShadow(FrameSlot slot, BlazeResources.BlazeBuffer buffer, int slotIndex,
+            int oldLen, int length, ByteBuffer data) {
+        long aligned = buffer.shadowOffset[slotIndex];
+        ByteBuffer dst = slot.snapshotDst;
+        if (dst == null) {
+            dst = slot.uniformSnapshot.view.duplicate();
+            slot.snapshotDst = dst;
+        }
+        dst.limit(dst.capacity());
+        dst.position((int) aligned + oldLen);
+        ByteBuffer src = data.duplicate();
+        src.position(src.position() + oldLen);
+        src.limit(src.position() + (length - oldLen));
+        dst.put(src);
+        ByteBuffer target = buffer.view.duplicate();
+        target.position(oldLen);
+        ByteBuffer src2 = data.duplicate();
+        src2.position(src2.position() + oldLen);
+        src2.limit(src2.position() + (length - oldLen));
+        target.put(src2);
+    }
+
+    private static boolean samePrefix(BlazeResources.BlazeBuffer buffer, int length, ByteBuffer data) {
+        if (length <= 0) {
+            return true;
+        }
         ByteBuffer existing = buffer.copyView();
         if (existing.capacity() < length) {
             return false;
@@ -2598,6 +2650,7 @@ final class VkBlazeEncoder implements CommandEncoder {
     private static final long SHADOW_MAX_BYTES = 8L * 1024 * 1024;
     private static long shadowPerfCalls;
     private static long shadowPerfBytes;
+    private static long idxCalls, idxReuse, idxBucketMiss, idxPrefixMiss;
     private static int shadowPerfAllocs;
     private static int shadowPerfFrames;
     static long perfDraws;
@@ -2672,6 +2725,9 @@ final class VkBlazeEncoder implements CommandEncoder {
         source.shadowGen[slotIndex] = source.cpuGeneration;
         source.shadowHandle[slotIndex] = slot.uniformSnapshot.buffer;
         source.shadowOffset[slotIndex] = aligned;
+        int whole = (int) Math.min(Integer.MAX_VALUE, source.size());
+        source.shadowLength[slotIndex] = whole;
+        source.shadowCapacity[slotIndex] = whole;
     }
 
     /** Ombre valide dans le slot courant : meme frame du slot et meme generation d'ecriture CPU. */

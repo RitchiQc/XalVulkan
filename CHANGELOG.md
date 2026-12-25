@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.82 (perf : reutilisation d'ombre d'index a capacite)
+
+- **Ombre d'index a capacite (allocation multiple de 1 Kio)** : le test d'egalite stricte de 0.19.81 ne couvrait pas les tailles variables (0 hit local). Desormais un buffer d'index (<= 64 Kio) alloue une capacite arrondie au Kio dans l'arene ; toute ecriture ulterieure dont la taille tient dans cette capacite et dont le prefixe (`ByteBuffer.mismatch`) est identique reutilise la meme ombre/offset, en etendant en place les octets supplementaires (ombre + copie hote). Le bind d'index herite d'une passe fusionnee est alors saute.
+- **Compteurs de diagnostic** dans `xal-shadowperf.txt` : `idxCalls`, `idxReuse`, `idxBucketMiss`, `idxPrefixMiss` pour mesurer les hits/misses.
 ## 0.19.81 (perf CPU : descripteurs persistants, snapshots d'uniformes et binds indexes economises)
 
 - **Cache de descriptor sets persistant par slot entre frames** : le pool de descripteurs n'est plus reinitialise a chaque frame ; les sets en cache sont conserves et reutilises tant que leurs ressources vivent (`sets/frame` 70 -> ~0 apres warm-up, `xal-shadowperf` : `sets=0 updDesc=0`). Invalidation explicite des caches + reset differe du pool sur destruction d'une image/vue (`forget`), d'un buffer (`forgetBuffer`/vue texel) ou d'un sampler (`Blaze.invalidateDescriptors`) ; reset aussi au-dela de 16384 sets alloues par slot.

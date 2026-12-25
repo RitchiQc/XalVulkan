@@ -244,6 +244,10 @@ final class BlazeResources {
         final long[] shadowHandle = new long[4];
         final long[] shadowOffset = new long[4];
         final int[] shadowEpoch = new int[4];
+        /** Nombre d'octets valides dans l'ombre (view et arene synchrones jusqu'a cette longueur). */
+        final int[] shadowLength = new int[4];
+        /** Capacite allouee dans l'arene pour l'ombre d'index (0 pour les autres buffers). */
+        final int[] shadowCapacity = new int[4];
 
         /** Vue reutilisable pour les copies (thread de rendu uniquement) : evite un duplicate() par copie. */
         ByteBuffer copyView() {
